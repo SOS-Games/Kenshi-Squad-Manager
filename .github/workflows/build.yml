@@ -1,0 +1,37 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download KenshiLib 0.5.0 and Boost 1.60
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://github.com/BFrizzleFoShizzle/KenshiLib/releases/download/v0.5.0/KenshiLib_v0.5.0.zip" -OutFile "klib.zip"
+          Expand-Archive -Path "klib.zip" -DestinationPath "klib"
+          git clone --depth 1 --branch v0.5.0 https://github.com/BFrizzleFoShizzle/KenshiLib.git klib-src
+          Invoke-WebRequest -Uri "https://archives.boost.io/release/1.60.0/source/boost_1_60_0.zip" -OutFile "boost.zip"
+          Expand-Archive -Path "boost.zip" -DestinationPath "boost"
+          if (-not (Test-Path "klib/KenshiLib.lib")) { throw "KenshiLib.lib missing from the v0.5.0 release zip" }
+          if (-not (Test-Path "klib-src/Include/kenshi/Character.h")) { throw "KenshiLib v0.5.0 headers missing" }
+          if (-not (Test-Path "boost/boost_1_60_0/boost/unordered_map.hpp")) { throw "Boost 1.60 headers missing" }
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -A x64
+          -DKENSHILIB_INCLUDE="${{ github.workspace }}/klib-src/Include"
+          -DKENSHILIB_LIBRARY="${{ github.workspace }}/klib/KenshiLib.lib"
+          -DBOOST_INCLUDE="${{ github.workspace }}/boost/boost_1_60_0"
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test config loader
+        run: ctest --test-dir build -C Release --output-on-failure

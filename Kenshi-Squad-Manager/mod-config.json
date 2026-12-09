@@ -1,0 +1,30 @@
+{
+    "_comment": "Kenshi Squad Manager phase 1. Edits apply on the next tick. Only the currently selected squad is automated.",
+    "enabled": true,
+    "debug_logging": false,
+    "tick_interval_ms": 750,
+    "combat": {
+        "_comment": "When any current-squad member is attacking or being attacked, order the other capable members onto the nearest hostile. Passive members who are taking hits are forced to fight back, then returned to passive after the fight.",
+        "enabled": true,
+        "skip_downed": true,
+        "skip_unconscious": true,
+        "skip_incapacitated": true,
+        "skip_carriers": true,
+        "skip_near_death": true,
+        "include_animals": true,
+        "restore_passive_after_combat": true,
+        "near_death_health_fraction": 0.2,
+        "order_reissue_ms": 2500
+    },
+    "healing": {
+        "_comment": "After hostiles are gone for post_combat_cooldown_ms, medics treat bleeding and the worst injuries. Spare kits move from the squadmate who has the most, including pack animals. Carrying people to beds is intentionally not implemented.",
+        "enabled": true,
+        "post_combat_cooldown_ms": 4000,
+        "hostile_clear_radius_m": 45,
+        "keep_kits_on_donor": 1,
+        "share_robot_kits": true,
+        "min_aid_score": 0.01,
+        "max_orders_per_tick": 3,
+        "order_reissue_ms": 3000
+    }
+}
