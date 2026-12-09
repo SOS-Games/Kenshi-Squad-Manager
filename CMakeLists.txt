@@ -59,9 +59,13 @@ target_include_directories(KenshiSquadManager PRIVATE
     "${BOOST_INCLUDE}"
 )
 
+# KenshiLib headers (PerfTimer.h) call CreateMutex with a wide string, which
+# requires the Unicode Windows API. Kenshi's own projects use CharacterSet Unicode.
 target_compile_definitions(KenshiSquadManager PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    UNICODE
+    _UNICODE
     _CRT_SECURE_NO_WARNINGS
     _HAS_AUTO_PTR_ETC=1
 )
