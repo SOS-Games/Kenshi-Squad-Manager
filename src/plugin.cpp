@@ -1,0 +1,222 @@
+#include "msvc_compat.h"
+
+#include "config.h"
+#include "log.h"
+#include "module.h"
+#include "modules/combat.h"
+#include "modules/healing.h"
+#include "squad.h"
+
+#include <kenshi/GameWorld.h>
+#include <kenshi/Globals.h>
+#include <kenshi/Kenshi.h>
+#include <kenshi/PlayerInterface.h>
+#include <core/Functions.h>
+
+#include <windows.h>
+
+#include <stdio.h>
+#include <string.h>
+#include <string>
+
+namespace
+{
+
+char g_configPath[MAX_PATH];
+PluginConfig g_config;
+bool g_haveConfig = false;
+long long g_configStamp = -1;
+unsigned int g_lastTickMs = 0;
+int g_lastSquadCount = -1;
+
+CombatModule g_combat;
+HealingModule g_healing;
+IModule* g_modules[2] = { &g_combat, &g_healing };
+
+typedef void (*UpdateFn)(PlayerInterface*);
+UpdateFn g_originalUpdate = 0;
+
+void RememberConfigPath(HMODULE module)
+{
+    g_configPath[0] = 0;
+    char modulePath[MAX_PATH];
+    DWORD length = GetModuleFileNameA(module, modulePath, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH)
+    {
+        return;
+    }
+
+    int lastSlash = -1;
+    for (DWORD i = 0; i < length; ++i)
+    {
+        if (modulePath[i] == '\\' || modulePath[i] == '/')
+        {
+            lastSlash = (int)i;
+        }
+    }
+    const char* fileName = "mod-config.json";
+    int nameLength = (int)strlen(fileName);
+    if (lastSlash < 0 || lastSlash + 1 + nameLength >= MAX_PATH)
+    {
+        return;
+    }
+    memcpy(g_configPath, modulePath, (size_t)lastSlash + 1);
+    memcpy(g_configPath + lastSlash + 1, fileName, (size_t)nameLength + 1);
+}
+
+void ApplyLoadedConfig(const PluginConfig& config)
+{
+    g_config = config;
+    g_haveConfig = true;
+    ksm::SetDebugLogging(g_config.debugLogging);
+    for (int i = 0; i < 2; ++i)
+    {
+        g_modules[i]->onConfigLoaded(g_config);
+    }
+    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d debug=%d.",
+        g_config.enabled ? 1 : 0,
+        g_config.tickIntervalMs,
+        g_config.combat.enabled ? 1 : 0,
+        g_config.healing.enabled ? 1 : 0,
+        g_config.debugLogging ? 1 : 0);
+}
+
+void ReloadConfig()
+{
+    long long stamp = 0;
+    bool exists = false;
+    if (!ksm::ConfigStamp(g_configPath, &stamp, &exists) || stamp == g_configStamp)
+    {
+        if (!g_haveConfig)
+        {
+            PluginConfig defaults;
+            ksm::ApplyDefaultConfig(&defaults);
+            ApplyLoadedConfig(defaults);
+            ksm::Logf(ksm::LOG_WARN, "mod-config.json path is not available. Using defaults.");
+        }
+        return;
+    }
+
+    g_configStamp = stamp;
+    if (!exists)
+    {
+        PluginConfig defaults;
+        ksm::ApplyDefaultConfig(&defaults);
+        ApplyLoadedConfig(defaults);
+        ksm::Logf(ksm::LOG_WARN, "mod-config.json was not found next to the plugin. Using defaults.");
+        return;
+    }
+
+    PluginConfig loaded;
+    const char* error = 0;
+    if (!ksm::LoadConfigFile(g_configPath, &loaded, &error))
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Could not read mod-config.json (%s). Keeping the previous settings.", error ? error : "unknown");
+        if (!g_haveConfig)
+        {
+            ksm::ApplyDefaultConfig(&loaded);
+            ApplyLoadedConfig(loaded);
+        }
+        return;
+    }
+    ApplyLoadedConfig(loaded);
+}
+
+void OnTick(PlayerInterface* player)
+{
+    ReloadConfig();
+    if (!g_config.enabled || !player)
+    {
+        return;
+    }
+
+    unsigned int now = GetTickCount();
+    if (g_lastTickMs != 0 && now - g_lastTickMs < (unsigned int)g_config.tickIntervalMs)
+    {
+        return;
+    }
+    g_lastTickMs = now;
+
+    if (!ou || ou->isPaused() || ou->isLoadingFromASaveGame())
+    {
+        return;
+    }
+
+    SquadSnapshot squad;
+    if (!ksm::BuildSquadSnapshot(player, &squad))
+    {
+        return;
+    }
+    if (squad.memberCount != g_lastSquadCount)
+    {
+        if (g_lastSquadCount < 0)
+        {
+            ksm::Logf(ksm::LOG_INFO, "Watching the current squad (%d members).", squad.memberCount);
+        }
+        else
+        {
+            ksm::Logf(ksm::LOG_DEBUG, "Current squad size is now %d.", squad.memberCount);
+        }
+        g_lastSquadCount = squad.memberCount;
+    }
+
+    TickContext ctx;
+    ctx.squad = &squad;
+    ctx.config = &g_config;
+    ctx.nowMs = now;
+    ctx.debug = g_config.debugLogging;
+    for (int i = 0; i < 2; ++i)
+    {
+        g_modules[i]->tick(ctx);
+    }
+}
+
+void UpdateHook(PlayerInterface* self)
+{
+    if (g_originalUpdate)
+    {
+        g_originalUpdate(self);
+    }
+    OnTick(self);
+}
+
+bool VersionIsSupported()
+{
+    KenshiLib::BinaryVersion version = KenshiLib::GetKenshiVersion();
+    if (version.GetPlatform() == KenshiLib::BinaryVersion::UNKNOWN)
+    {
+        return false;
+    }
+    const std::string text = version.GetVersion();
+    return text == "1.0.65" || text == "1.0.68";
+}
+
+}
+
+extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        DisableThreadLibraryCalls(instance);
+        RememberConfigPath(instance);
+    }
+    return TRUE;
+}
+
+__declspec(dllexport) void startPlugin()
+{
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.1.0 loading.");
+    if (!VersionIsSupported())
+    {
+        ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");
+        return;
+    }
+
+    ReloadConfig();
+    if (KenshiLib::AddHook(KenshiLib::GetRealAddress(&PlayerInterface::updateUT), (void*)&UpdateHook, (void**)&g_originalUpdate) != KenshiLib::SUCCESS)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Could not hook the player update. Squad automation will stay inactive.");
+        return;
+    }
+    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat and healing run on a timer. No hotkeys.");
+}
