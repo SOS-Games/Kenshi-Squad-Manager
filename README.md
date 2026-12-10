@@ -48,7 +48,9 @@ git clone --depth 1 --branch v0.5.0 https://github.com/BFrizzleFoShizzle/KenshiL
 
 The DLL that runs inside Kenshi should be built with the Visual Studio 2010 x64 toolset (`-T v100`, also called `Windows7.1SDK`). Kenshi itself was built with that compiler. `std::string` is a different size in later MSVC, and `GetKenshiVersion()` returns one. A DLL built with a newer toolset can still compile and link, which is what CI checks, but it is not safe to put in the game.
 
-KenshiLib 0.5.0 headers use the `override` keyword. The VS2010 compiler does not. This project forces `src/msvc_compat.h` on that toolset so those headers still parse. If a v100 build then fails inside a KenshiLib header for some other C++11 syntax, that is a header limitation. CI compiles with the runner's MSVC instead, against the same v0.5.0 headers, import library, and Boost 1.60 headers.
+Build the copy you install with `--config Release`. Release compiles with `/GL` and links with `/LTCG` (whole program optimization). KenshiLib's `GetRealAddress` only accepts the stub that lives in `KenshiLib.dll`. Without those flags, MSVC leaves a jump thunk in `Kenshi-Squad-Manager.dll` and the game stops at startup with `Incorrect address in KenshiLib::GetRealAddress()`.
+
+KenshiLib 0.5.0 headers use the `override` keyword. The VS2010 compiler does not. This project forces `src/msvc_compat.h` on that toolset so those headers still parse. The include path also lists `Include\kenshi` and `Include\ogre`, which the VS 2010 preprocessor needs to resolve headers such as `kenshi/combat/CombatClass.h`. If a v100 build then fails inside a KenshiLib header for some other C++11 syntax, that is a header limitation. CI compiles with the runner's MSVC instead, against the same v0.5.0 headers, import library, and Boost 1.60 headers.
 
 ```bat
 cmake -S . -B build -A x64 -T v100 ^
@@ -65,7 +67,7 @@ Drop `-T v100` only for a compile check. The ready-to-copy folder is:
 build\Release\Kenshi-Squad-Manager\
 ```
 
-`KENSHILIB_ROOT` can be used instead of the two KenshiLib paths when that directory contains both `Include\` and `KenshiLib.lib`. CMake also links `Libraries\ogre\OgreMain_x64.lib` and `Libraries\mygui\MyGUIEngine_x64.lib` from the parent of the Include directory. Those files are in the v0.5.0 git checkout, not in the release zip.
+`KENSHILIB_ROOT` can be used instead of the two KenshiLib paths when that directory contains both `Include\` and `KenshiLib.lib`. CMake links Ogre and MyGUI from the parent of the Include directory. It looks in `Libraries\ogre\` and `Libraries\mygui\` (KenshiLib git checkout) and also directly in `Libraries\` (`OgreMain_x64.lib` and `MyGUIEngine_x64.lib`, the KenshiLib_Examples_deps layout). Those import libraries are not in the KenshiLib release zip.
 
 ## Settings
 
