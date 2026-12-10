@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <string>
+#include <vector>
+
 namespace
 {
 
@@ -92,9 +95,89 @@ void TestShippedConfig()
     Expect(config.healing.keepKitsOnDonor == 1, "shipped donor reserve");
     Expect(config.healing.shareRobotKits, "shipped robot kits");
     Expect(config.healing.maxOrdersPerTick == 3, "shipped order cap");
+    Expect(config.feeding.enabled, "shipped feeding on");
+    Expect(config.feeding.hungerThreshold == 220, "shipped hunger");
+    Expect(config.feeding.targetFoodCount == 2, "shipped food count");
+    Expect(config.feeding.pullFromPackAnimals, "shipped pack feeding");
+    Expect(config.feeding.humanDonorReserve == 1, "shipped food reserve");
+    Expect(config.feeding.checkIntervalMs == 2000, "shipped feeding interval");
+    Expect(config.looting.enabled && config.looting.alwaysLoot, "shipped looting on");
+    Expect(config.looting.autoEquipWeapons && config.looting.autoEquipArmor, "shipped auto equip");
+    Expect(config.looting.stockpileToPackAnimals && config.looting.stockpileAlwaysLoot, "shipped stockpile");
+    Expect(config.looting.minStockpileGrade == 2, "shipped grade");
+    Expect(config.looting.lootRadiusM == 30, "shipped loot radius");
+    Expect(config.looting.checkIntervalMs == 1500, "shipped loot interval");
+    Expect(config.looting.alwaysLootIds.empty(), "shipped whitelist empty");
 #else
     Expect(false, "test config path was not set");
 #endif
+}
+
+void TestStringArray()
+{
+    const char* text = "[\"alpha\", \"b\\\"c\", \"\"]";
+    std::vector<std::string> values;
+    Expect(ksm::ParseStringArray(text, text + strlen(text), &values), "string array");
+    Expect(values.size() == 3, "three strings");
+    Expect(values.size() == 3 && values[0] == "alpha", "first string");
+    Expect(values.size() == 3 && values[1] == "b\"c", "escaped quote");
+    Expect(values.size() == 3 && values[2].empty(), "empty string");
+
+    const char* trailing = "[\"alpha\",]";
+    Expect(!ksm::ParseStringArray(trailing, trailing + strlen(trailing), &values), "trailing comma");
+    const char* numbers = "[1, 2]";
+    Expect(!ksm::ParseStringArray(numbers, numbers + strlen(numbers), &values), "numbers are not strings");
+}
+
+void TestFeedingLootingConfig()
+{
+    PluginConfig config;
+    const char* error = 0;
+    const char* text =
+        "{\n"
+        "  \"feeding\": { \"hunger_threshold\": 900, \"target_food_count\": 0, \"human_donor_reserve\": 4, \"enabled\": false },\n"
+        "  \"looting\": {\n"
+        "    \"min_stockpile_grade\": 9,\n"
+        "    \"loot_radius_m\": 0,\n"
+        "    \"always_loot_ids\": [\"pearls\", \"teeth\", \"pearls\", \"\"],\n"
+        "    \"auto_equip_weapons\": false\n"
+        "  }\n"
+        "}";
+    Expect(ksm::LoadConfigFromText(text, &config, &error), "phase 2 partial");
+    Expect(!config.feeding.enabled, "feeding can be disabled");
+    Expect(config.feeding.hungerThreshold == 300, "hunger is clamped");
+    Expect(config.feeding.targetFoodCount == 1, "food count is clamped");
+    Expect(config.feeding.humanDonorReserve == 4, "donor reserve");
+    Expect(config.feeding.pullFromSquad, "missing pull flag stays on");
+    Expect(!config.looting.autoEquipWeapons, "weapon equip can be disabled");
+    Expect(config.looting.autoEquipArmor, "missing armour flag stays on");
+    Expect(config.looting.minStockpileGrade == 5, "grade is clamped");
+    Expect(config.looting.lootRadiusM == 1, "radius is clamped");
+    Expect(config.looting.alwaysLootIds.size() == 2, "ids are unique and empty is dropped");
+    Expect(ksm::WhitelistContains(config.looting.alwaysLootIds, "pearls"), "pearls kept");
+    Expect(ksm::WhitelistContains(config.looting.alwaysLootIds, "teeth"), "teeth kept");
+    Expect(!ksm::WhitelistContains(config.looting.alwaysLootIds, "raw"), "missing id");
+
+    Expect(!ksm::LoadConfigFromText("{\"looting\": { \"always_loot_ids\": {\"nope\": true} }}", &config, &error), "object is not an id list");
+    Expect(error && strcmp(error, "always_loot_ids") == 0, "bad id list names the key");
+
+    PluginConfig round;
+    ksm::ApplyDefaultConfig(&round);
+    round.looting.alwaysLootIds.push_back(std::string("hide-id"));
+    round.looting.alwaysLootIds.push_back(std::string("meat-id"));
+    round.feeding.hungerThreshold = 180;
+    round.debugLogging = true;
+    const char* path = "ksm-config-roundtrip.json";
+    Expect(ksm::SaveConfigFile(path, round), "save config");
+    PluginConfig loaded;
+    Expect(ksm::LoadConfigFile(path, &loaded, &error), error ? error : "reload saved config");
+    Expect(loaded.debugLogging, "saved debug");
+    Expect(loaded.feeding.hungerThreshold == 180, "saved hunger");
+    Expect(loaded.looting.alwaysLootIds.size() == 2, "saved two ids");
+    Expect(ksm::WhitelistContains(loaded.looting.alwaysLootIds, "hide-id"), "saved hide id");
+    Expect(ksm::WhitelistContains(loaded.looting.alwaysLootIds, "meat-id"), "saved meat id");
+    Expect(loaded.combat.orderReissueMs == 2500, "save keeps combat defaults");
+    remove(path);
 }
 
 }
@@ -104,6 +187,8 @@ int main()
     TestParser();
     TestDefaultsAndOverrides();
     TestShippedConfig();
+    TestStringArray();
+    TestFeedingLootingConfig();
     if (g_failures == 0)
     {
         printf("json_mini_test passed\n");

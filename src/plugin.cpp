@@ -4,7 +4,10 @@
 #include "log.h"
 #include "module.h"
 #include "modules/combat.h"
+#include "modules/feeding.h"
 #include "modules/healing.h"
+#include "modules/looting.h"
+#include "runtime.h"
 #include "squad.h"
 
 #include <kenshi/GameWorld.h>
@@ -31,7 +34,10 @@ int g_lastSquadCount = -1;
 
 CombatModule g_combat;
 HealingModule g_healing;
-IModule* g_modules[2] = { &g_combat, &g_healing };
+FeedingModule g_feeding;
+LootingModule g_looting;
+IModule* g_modules[4] = { &g_combat, &g_healing, &g_feeding, &g_looting };
+static const int kModuleCount = 4;
 
 typedef void (*UpdateFn)(PlayerInterface*);
 UpdateFn g_originalUpdate = 0;
@@ -69,15 +75,17 @@ void ApplyLoadedConfig(const PluginConfig& config)
     g_config = config;
     g_haveConfig = true;
     ksm::SetDebugLogging(g_config.debugLogging);
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < kModuleCount; ++i)
     {
         g_modules[i]->onConfigLoaded(g_config);
     }
-    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d debug=%d.",
+    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d feeding=%d looting=%d debug=%d.",
         g_config.enabled ? 1 : 0,
         g_config.tickIntervalMs,
         g_config.combat.enabled ? 1 : 0,
         g_config.healing.enabled ? 1 : 0,
+        g_config.feeding.enabled ? 1 : 0,
+        g_config.looting.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
 }
 
@@ -165,7 +173,7 @@ void OnTick(PlayerInterface* player)
     ctx.config = &g_config;
     ctx.nowMs = now;
     ctx.debug = g_config.debugLogging;
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < kModuleCount; ++i)
     {
         g_modules[i]->tick(ctx);
     }
@@ -193,6 +201,61 @@ bool VersionIsSupported()
 
 }
 
+namespace ksm
+{
+
+PluginConfig* LiveConfig()
+{
+    return &g_config;
+}
+
+const char* ConfigPath()
+{
+    return g_configPath;
+}
+
+void SetConfigPath(const char* path)
+{
+    g_configPath[0] = 0;
+    if (!path || !path[0])
+    {
+        return;
+    }
+    size_t length = strlen(path);
+    if (length >= MAX_PATH)
+    {
+        length = MAX_PATH - 1;
+    }
+    memcpy(g_configPath, path, length);
+    g_configPath[length] = 0;
+}
+
+void CommitLiveConfig()
+{
+    if (!g_haveConfig)
+    {
+        return;
+    }
+    NormalizeConfig(&g_config);
+    if (g_configPath[0] && !SaveConfigFile(g_configPath, g_config))
+    {
+        Logf(LOG_ERROR, "Could not write mod-config.json.");
+    }
+    long long stamp = 0;
+    bool exists = false;
+    if (ConfigStamp(g_configPath, &stamp, &exists))
+    {
+        g_configStamp = stamp;
+    }
+    SetDebugLogging(g_config.debugLogging);
+    for (int i = 0; i < kModuleCount; ++i)
+    {
+        g_modules[i]->onConfigLoaded(g_config);
+    }
+}
+
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
@@ -205,7 +268,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.1.0 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.0 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");
@@ -218,5 +281,5 @@ __declspec(dllexport) void startPlugin()
         ksm::Logf(ksm::LOG_ERROR, "Could not hook the player update. Squad automation will stay inactive.");
         return;
     }
-    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat and healing run on a timer. No hotkeys.");
+    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat, healing, feeding, and looting run on a timer. No hotkeys.");
 }

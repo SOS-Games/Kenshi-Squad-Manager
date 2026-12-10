@@ -86,8 +86,13 @@ add_library(KenshiSquadManager SHARED
     src/config.cpp
     src/squad.cpp
     src/kits.cpp
+    src/items.cpp
+    src/catalog.cpp
     src/modules/combat.cpp
     src/modules/healing.cpp
+    src/modules/feeding.cpp
+    src/modules/looting.cpp
+    src/mcm.cpp
     src/plugin.cpp
 )
 
@@ -98,6 +103,7 @@ set_target_properties(KenshiSquadManager PROPERTIES
 
 target_include_directories(KenshiSquadManager PRIVATE
     "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/shared"
     "${KENSHILIB_INCLUDE}"
     "${KENSHILIB_INCLUDE}/kenshi"
     "${KENSHILIB_INCLUDE}/ogre"
