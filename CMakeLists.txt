@@ -31,10 +31,53 @@ if (NOT EXISTS "${BOOST_INCLUDE}/boost/unordered_map.hpp")
 endif()
 
 get_filename_component(KENSHILIB_REPO "${KENSHILIB_INCLUDE}" DIRECTORY)
-set(OGRE_LIBRARY "${KENSHILIB_REPO}/Libraries/ogre/OgreMain_x64.lib" CACHE FILEPATH "OgreMain import library from the KenshiLib v0.5.0 checkout")
-set(MYGUI_LIBRARY "${KENSHILIB_REPO}/Libraries/mygui/MyGUIEngine_x64.lib" CACHE FILEPATH "MyGUI import library from the KenshiLib v0.5.0 checkout")
+
+# KenshiLib's git checkout keeps these under Libraries/ogre and Libraries/mygui.
+# KenshiLib_Examples_deps keeps the same files directly in Libraries/.
+set(OGRE_LIBRARY "" CACHE FILEPATH "OgreMain_x64.lib from the KenshiLib checkout or KenshiLib_Examples_deps")
+set(MYGUI_LIBRARY "" CACHE FILEPATH "MyGUIEngine_x64.lib from the KenshiLib checkout or KenshiLib_Examples_deps")
+if (NOT EXISTS "${OGRE_LIBRARY}")
+    foreach(candidate
+        "${KENSHILIB_REPO}/Libraries/ogre/OgreMain_x64.lib"
+        "${KENSHILIB_REPO}/Libraries/OgreMain_x64.lib")
+        if (EXISTS "${candidate}")
+            set(OGRE_LIBRARY "${candidate}" CACHE FILEPATH "OgreMain_x64.lib from the KenshiLib checkout or KenshiLib_Examples_deps" FORCE)
+            break()
+        endif()
+    endforeach()
+endif()
+if (NOT EXISTS "${MYGUI_LIBRARY}")
+    foreach(candidate
+        "${KENSHILIB_REPO}/Libraries/mygui/MyGUIEngine_x64.lib"
+        "${KENSHILIB_REPO}/Libraries/MyGUIEngine_x64.lib")
+        if (EXISTS "${candidate}")
+            set(MYGUI_LIBRARY "${candidate}" CACHE FILEPATH "MyGUIEngine_x64.lib from the KenshiLib checkout or KenshiLib_Examples_deps" FORCE)
+            break()
+        endif()
+    endforeach()
+endif()
 if (NOT EXISTS "${OGRE_LIBRARY}" OR NOT EXISTS "${MYGUI_LIBRARY}")
-    message(FATAL_ERROR "OgreMain_x64.lib and MyGUIEngine_x64.lib must be the copies shipped in the KenshiLib v0.5.0 git checkout (Libraries/).")
+    message(FATAL_ERROR "OgreMain_x64.lib and MyGUIEngine_x64.lib were not found under ${KENSHILIB_REPO}/Libraries (ogre/ and mygui/, or directly in Libraries/).")
+endif()
+
+# CMake's newer MSVC rules pass /MANIFEST:EMBED. The VS 2010 linker rejects that option.
+if (MSVC AND MSVC_VERSION LESS 1700)
+    foreach(flag_var
+        CMAKE_EXE_LINKER_FLAGS
+        CMAKE_SHARED_LINKER_FLAGS
+        CMAKE_MODULE_LINKER_FLAGS
+        CMAKE_EXE_LINKER_FLAGS_DEBUG
+        CMAKE_EXE_LINKER_FLAGS_RELEASE
+        CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO
+        CMAKE_EXE_LINKER_FLAGS_MINSIZEREL
+        CMAKE_SHARED_LINKER_FLAGS_DEBUG
+        CMAKE_SHARED_LINKER_FLAGS_RELEASE
+        CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO
+        CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL)
+        if (DEFINED ${flag_var})
+            string(REPLACE "/MANIFEST:EMBED" "" ${flag_var} "${${flag_var}}")
+        endif()
+    endforeach()
 endif()
 
 add_library(KenshiSquadManager SHARED
@@ -56,6 +99,8 @@ set_target_properties(KenshiSquadManager PROPERTIES
 target_include_directories(KenshiSquadManager PRIVATE
     "${CMAKE_SOURCE_DIR}/src"
     "${KENSHILIB_INCLUDE}"
+    "${KENSHILIB_INCLUDE}/kenshi"
+    "${KENSHILIB_INCLUDE}/ogre"
     "${BOOST_INCLUDE}"
 )
 
@@ -71,7 +116,11 @@ target_compile_definitions(KenshiSquadManager PRIVATE
 )
 
 if (MSVC)
-    target_compile_options(KenshiSquadManager PRIVATE /W3 /EHsc /permissive)
+    target_compile_options(KenshiSquadManager PRIVATE /W3 /EHsc)
+    # /permissive arrived with VS 2017. VS 2010 warns D9002 and ignores it.
+    if (MSVC_VERSION GREATER_EQUAL 1910)
+        target_compile_options(KenshiSquadManager PRIVATE /permissive)
+    endif()
     # VS2010 (v100) has no /std: flag. Newer hosts need C++14 so Boost 1.60
     # and the Ogre headers still accept throw() and the register keyword.
     if (MSVC_VERSION GREATER_EQUAL 1900)
@@ -79,7 +128,12 @@ if (MSVC)
     endif()
     if (MSVC_VERSION LESS 1700)
         target_compile_options(KenshiSquadManager PRIVATE "/FI${CMAKE_SOURCE_DIR}/src/msvc_compat.h")
+        target_link_options(KenshiSquadManager PRIVATE "/MANIFEST:NO")
     endif()
+    # Without /GL and /LTCG, &PlayerInterface::updateUT points at a jump thunk
+    # inside this DLL. KenshiLib::GetRealAddress then asserts at startup.
+    target_compile_options(KenshiSquadManager PRIVATE $<$<CONFIG:Release>:/GL>)
+    target_link_options(KenshiSquadManager PRIVATE $<$<CONFIG:Release>:/LTCG>)
 endif()
 
 target_link_libraries(KenshiSquadManager PRIVATE
@@ -108,6 +162,9 @@ file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/Kenshi-Squad-Manager/mod-config.json" KS
 target_compile_definitions(json_mini_test PRIVATE "KSM_TEST_CONFIG_PATH=\"${KSM_TEST_CONFIG_PATH}\"")
 if (MSVC AND MSVC_VERSION GREATER_EQUAL 1900)
     target_compile_options(json_mini_test PRIVATE /std:c++14 /W3)
+endif()
+if (MSVC AND MSVC_VERSION LESS 1700)
+    target_link_options(json_mini_test PRIVATE "/MANIFEST:NO")
 endif()
 
 enable_testing()
