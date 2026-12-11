@@ -447,21 +447,76 @@ struct DestPick
     Inventory* inv;
     Building* building;
     const char* how;
+    int binIndex;
 };
 
-DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral)
+int g_binCursor = 0;
+
+void LogBoxes(Bin* bins, int count, Item* item, const char* itemLabel)
+{
+    GameData* data = item ? item->getGameData() : 0;
+    for (int i = 0; i < count; ++i)
+    {
+        bool compatible = false;
+        bool freeSpace = false;
+        if (bins[i].resource)
+        {
+            SectionFacts(bins[i].inv, item, &compatible, &freeSpace);
+        }
+        else
+        {
+            freeSpace = HasRoom(bins[i].inv, item);
+        }
+        int held = 0;
+        if (bins[i].inv && data)
+        {
+            held = bins[i].inv->countItems(data);
+            if (held < 0)
+            {
+                held = 0;
+            }
+        }
+        std::string name;
+        const char* label = BuildingLabel(bins[i].building, &name);
+        ksm::Logf(ksm::LOG_DEBUG, "Unload: box '%s' for '%s' kind=%s accepts=%d room=%d holds=%d.",
+            label,
+            itemLabel ? itemLabel : "item",
+            bins[i].resource ? "resource" : "general",
+            compatible ? 1 : 0,
+            freeSpace ? 1 : 0,
+            held);
+    }
+}
+
+DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral, int start)
 {
     DestPick pick;
     pick.inv = 0;
     pick.building = 0;
     pick.how = "no storage";
+    pick.binIndex = -1;
     Inventory* specialized = 0;
     Building* specializedBuilding = 0;
+    int specializedIndex = -1;
     Inventory* general = 0;
     Building* generalBuilding = 0;
+    int generalIndex = -1;
     bool anyCompatible = false;
-    for (int i = 0; i < count; ++i)
+    if (count < 1)
     {
+        return pick;
+    }
+    if (start < 0)
+    {
+        start = 0;
+    }
+    for (int n = 0; n < count; ++n)
+    {
+        int i = start + n;
+        while (i >= count)
+        {
+            i -= count;
+        }
         if (bins[i].resource)
         {
             bool compatible = false;
@@ -476,12 +531,14 @@ DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral)
             {
                 specialized = bins[i].inv;
                 specializedBuilding = bins[i].building;
+                specializedIndex = i;
             }
         }
         else if (allowGeneral && HasRoom(bins[i].inv, item) && !general)
         {
             general = bins[i].inv;
             generalBuilding = bins[i].building;
+            generalIndex = i;
         }
     }
     ksm::StorageChoice choice = ksm::ChooseStorage(anyCompatible, specialized != 0, general != 0, allowGeneral);
@@ -489,6 +546,7 @@ DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral)
     {
         pick.inv = specialized;
         pick.building = specializedBuilding;
+        pick.binIndex = specializedIndex;
         pick.how = "specialized";
         return pick;
     }
@@ -496,6 +554,7 @@ DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral)
     {
         pick.inv = general;
         pick.building = generalBuilding;
+        pick.binIndex = generalIndex;
         pick.how = "general";
         return pick;
     }
@@ -648,7 +707,6 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
         }
 
         bool allowGeneral = kind == CARGO_GEAR ? settings.allowGeneralGear : settings.allowGeneralFood;
-        DestPick dest = PickDestination(bins, binCount, item, allowGeneral);
         std::string itemName;
         const char* itemLabel = "item";
         if (item)
@@ -661,6 +719,11 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
         }
         GameData* itemData = item->getGameData();
         bool firstOfType = !NotedType(notes, itemData);
+        if (firstOfType)
+        {
+            LogBoxes(bins, binCount, item, itemLabel);
+        }
+        DestPick dest = PickDestination(bins, binCount, item, allowGeneral, g_binCursor);
         if (!dest.inv)
         {
             if (firstOfType)
@@ -685,6 +748,10 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
             }
             ksm::Logf(ksm::LOG_DEBUG, "Unload: left '%s' in place. '%s' did not take it.", itemLabel, destLabel);
             continue;
+        }
+        if (dest.binIndex >= 0)
+        {
+            g_binCursor = dest.binIndex + 1;
         }
         keptFood += reserveOnThis;
         moved += 1;

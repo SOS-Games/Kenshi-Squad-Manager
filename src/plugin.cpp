@@ -307,6 +307,21 @@ void CommitLiveConfig()
     else
     {
         g_keptWhitelist = g_config.looting.alwaysLootIds;
+        if (g_configPath[0])
+        {
+            PluginConfig check;
+            const char* checkError = 0;
+            int wrote = (int)g_config.looting.alwaysLootIds.size();
+            if (!LoadConfigFile(g_configPath, &check, &checkError) || (int)check.looting.alwaysLootIds.size() != wrote)
+            {
+                int readBack = (int)check.looting.alwaysLootIds.size();
+                Logf(LOG_ERROR, "Always-Loot: wrote %d ids but read back %d from %s.", wrote, readBack, g_configPath);
+            }
+            else
+            {
+                Logf(LOG_DEBUG, "Always-Loot: wrote %d ids to %s.", wrote, g_configPath);
+            }
+        }
     }
     g_allowEmptyWhitelist = false;
     long long stamp = 0;
@@ -336,7 +351,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.5 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.6 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");

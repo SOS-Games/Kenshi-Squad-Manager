@@ -190,6 +190,17 @@ void TestFeedingLootingConfig()
     Expect(loaded.looting.minArmorResistance == 10.0, "save keeps armour floor");
     Expect(loaded.unload.enabled && loaded.unload.food && loaded.unload.gear, "save keeps unload");
     Expect(!loaded.unload.allowGeneralFood && loaded.unload.allowGeneralGear, "save keeps storage fallback");
+    FILE* saved = fopen(path, "rb");
+    Expect(saved != 0, "saved file can be opened");
+    if (saved)
+    {
+        char raw[8192];
+        size_t n = fread(raw, 1, sizeof(raw) - 1, saved);
+        fclose(saved);
+        raw[n] = 0;
+        Expect(strstr(raw, "\"always_loot_ids\": [") != 0, "saved file writes the always_loot_ids key");
+        Expect(strstr(raw, "hide-id") != 0 && strstr(raw, "meat-id") != 0, "saved file contains both clicked ids");
+    }
     remove(path);
 
     const char* legacy =
@@ -309,15 +320,19 @@ void TestSquadRules()
     Expect(ksm::JudgeTransfer(25, 25, 0, 50, 25) == ksm::TRANSFER_KEPT, "a stack that merged into an existing stack is kept");
     Expect(ksm::JudgeTransfer(25, 0, 0, 0, 25) == ksm::TRANSFER_UNCHANGED, "a stack that left and was not stored can be put back once");
     Expect(ksm::JudgeTransfer(25, 0, 25, 0, 25) == ksm::TRANSFER_UNCHANGED, "counts that did not change are not a move");
-    Expect(ksm::JudgeTransfer(25, 25, 0, 75, 25) == ksm::TRANSFER_CREATED, "a destination that gained more than the source lost created items");
-    Expect(ksm::JudgeTransfer(25, 0, 0, 50, 25) == ksm::TRANSFER_CREATED, "two stacks appearing from one move created items");
+    Expect(ksm::JudgeTransfer(44, 0, 39, 9, 5) == ksm::TRANSFER_KEPT, "a box that gained more than this stack lost is other hauling");
+    Expect(ksm::JudgeTransfer(4, 1849, 0, 1856, 4) == ksm::TRANSFER_KEPT, "a pack that gained more than the corpse lost is other hauling");
+    Expect(ksm::JudgeTransfer(25, 25, 0, 75, 25) == ksm::TRANSFER_KEPT, "extra units arriving with a real move are not a copy");
     Expect(ksm::JudgeTransfer(25, 0, 25, 25, 25) == ksm::TRANSFER_CREATED, "a source that kept its stack while the destination gained one created items");
+    Expect(ksm::JudgeTransfer(25, 0, 23, 5, 5) == ksm::TRANSFER_CREATED, "moving more than the source lost is a copy");
     Expect(ksm::JudgeTransfer(25, 0, 0, 25, 0) == ksm::TRANSFER_UNCHANGED, "a move of nothing is not a new item");
     Expect(ksm::JudgeTransfer(50, 0, 0, 50, 25) == ksm::TRANSFER_KEPT, "a repack that keeps the same total is not a new item");
     Expect(ksm::JudgeSettled(25, 0, 25, 0, 0, 25, 0, 50, 25) == ksm::TRANSFER_KEPT, "a meat pot whose game count jumps still kept the stack the sections show");
-    Expect(ksm::JudgeSettled(25, 0, 25, 0, 0, 50, 0, 50, 25) == ksm::TRANSFER_CREATED, "section quantities that rose are a real duplicate");
+    Expect(ksm::JudgeSettled(25, 0, 25, 0, 0, 50, 0, 50, 25) == ksm::TRANSFER_KEPT, "a section that gained more than the source lost is other hauling");
+    Expect(ksm::JudgeSettled(25, 25, 25, 25, 0, 25, 0, 25, 25) == ksm::TRANSFER_CREATED, "a section gain with no source drop is a copy");
     Expect(ksm::JudgeSettled(0, 0, 25, 0, 0, 0, 0, 25, 25) == ksm::TRANSFER_KEPT, "a container the section walk cannot see uses the game count");
-    Expect(ksm::JudgeSettled(0, 0, 25, 0, 0, 0, 0, 50, 25) == ksm::TRANSFER_CREATED, "a game count that rose with no section walk is a real duplicate");
+    Expect(ksm::JudgeSettled(0, 0, 25, 0, 0, 0, 0, 50, 25) == ksm::TRANSFER_KEPT, "a game count that gained more than the source lost is other hauling");
+    Expect(ksm::JudgeSettled(0, 0, 25, 25, 0, 0, 0, 25, 25) == ksm::TRANSFER_CREATED, "a game count gain with no source drop is a copy");
     Expect(ksm::ChooseStorage(true, true, true, false) == ksm::STORAGE_SPECIALIZED, "a matching box is used");
     Expect(ksm::ChooseStorage(true, false, true, true) == ksm::STORAGE_NONE, "a full matching box is not replaced by general storage");
     Expect(ksm::ChooseStorage(false, false, true, false) == ksm::STORAGE_NONE, "food does not fall back to general storage");

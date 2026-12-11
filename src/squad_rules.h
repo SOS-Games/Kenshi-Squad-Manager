@@ -169,10 +169,12 @@ inline bool KeepGearAfterTransfer(bool wantedEquip, bool equipped)
 
 // What the two inventory counts say after one remove and one add.
 // Counts are units of one item type, not stack objects.
-// CREATED only when the combined total rose. A merge into an existing stack,
-// or another mod repacking stacks in the same call, is not creation when the
-// total stays the same. UNCHANGED means the destination did not gain units,
-// so a stack still in hand may be put back once.
+// A destination that gains more than the source lost is other hauling (the
+// game or another mod filling the same box in this call). That move is kept.
+// CREATED only when the destination went up and the source did not drop by
+// the amount this mod moved: that is this transfer copying. UNCHANGED means
+// the destination did not gain units, so a stack still in hand may be put
+// back once.
 enum TransferBalance
 {
     TRANSFER_KEPT = 0,
@@ -182,9 +184,9 @@ enum TransferBalance
 
 inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourceAfter, int destAfter, int moved)
 {
-    int before = sourceBefore + destBefore;
-    int after = sourceAfter + destAfter;
-    if (after > before)
+    int sourceDrop = sourceBefore - sourceAfter;
+    int destGain = destAfter - destBefore;
+    if (destGain > 0 && sourceDrop < moved)
     {
         return TRANSFER_CREATED;
     }
@@ -192,8 +194,7 @@ inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourc
     {
         return TRANSFER_UNCHANGED;
     }
-    int destGain = destAfter - destBefore;
-    if (destGain > 0)
+    if (destGain > 0 && sourceDrop >= moved)
     {
         return TRANSFER_KEPT;
     }
