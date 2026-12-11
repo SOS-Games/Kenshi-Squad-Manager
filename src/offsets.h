@@ -23,6 +23,9 @@ static const size_t kSectionHeight = 0x34;
 static const size_t kSectionEquip = 0xB4;   // bool isAnEquippedItemSection
 static const size_t kSectionEnabled = 0xD0; // bool enabled
 
+// Include/kenshi/Gear.h
+static const size_t kGearLevel0100 = 0x224; // int level_0_100. The grade bands read this, not the float at 0x220.
+
 // Include/kenshi/Gear.h Armour
 static const size_t kArmourCut = 0x228;   // float cutResistance
 static const size_t kArmourBlunt = 0x22C; // float bluntResistance

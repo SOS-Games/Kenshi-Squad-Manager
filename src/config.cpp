@@ -700,7 +700,7 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     text.append(",\n        \"check_interval_ms\": ");
     AppendInt(&text, config.feeding.checkIntervalMs);
     text.append("\n    },\n    \"looting\": {\n");
-    text.append("        \"_comment\": \"min_stockpile_grade: 0 Prototype, 1 Shoddy, 2 Standard, 3 High, 4 Specialist, 5 Masterwork. always_loot_ids are GameData stringIDs.\",\n");
+    text.append("        \"_comment\": \"min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. Downed, unconscious, and dead bodies are looted even during a fight. always_loot_ids are GameData stringIDs.\",\n");
     text.append("        \"enabled\": ");
     AppendBool(&text, config.looting.enabled);
     text.append(",\n        \"always_loot\": ");

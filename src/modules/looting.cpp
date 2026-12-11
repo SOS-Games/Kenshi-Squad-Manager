@@ -4,10 +4,13 @@
 
 #include "config.h"
 #include "game_read.h"
+#include "grade.h"
 #include "items.h"
 #include "log.h"
 #include "offsets.h"
 #include "squad.h"
+
+#include <stdio.h>
 
 #include <kenshi/Enums.h>
 
@@ -336,6 +339,58 @@ bool OwnedByLivingAlly(Item* item, const SquadSnapshot& squad, Character* refere
     return reference && reference->_NV_isAlly(who, false);
 }
 
+bool CanLootBody(Character* body)
+{
+    if (!body || !body->isValid())
+    {
+        return false;
+    }
+    if (body->isDead() || body->isDown() || body->isUnconcious())
+    {
+        return true;
+    }
+    ProneState prone = body->getProneState();
+    return prone == PS_KO || prone == PS_PLAYING_DEAD;
+}
+
+struct PassLog
+{
+    int left;
+    bool notedStanding;
+};
+
+void NoteSkip(PassLog* log, const char* text)
+{
+    if (!log || log->left <= 0 || !text || !ksm::DebugLoggingEnabled())
+    {
+        return;
+    }
+    ksm::Logf(ksm::LOG_DEBUG, "%s", text);
+    log->left -= 1;
+}
+
+void NoteLowGrade(PassLog* log, int level, int minGrade)
+{
+    if (!log || log->left <= 0 || !ksm::DebugLoggingEnabled())
+    {
+        return;
+    }
+    char line[192];
+    if (level < 0)
+    {
+        sprintf(line, "Skipped gear with no readable level. %s starts at %d.",
+            ksm::GradeName(minGrade), ksm::GradeFloor(minGrade));
+    }
+    else
+    {
+        sprintf(line, "Skipped %s gear (level %d). %s starts at %d.",
+            ksm::GradeName(ksm::GradeIndexFromLevel(level)), level,
+            ksm::GradeName(minGrade), ksm::GradeFloor(minGrade));
+    }
+    ksm::Logf(ksm::LOG_DEBUG, "%s", line);
+    log->left -= 1;
+}
+
 }
 
 LootingModule::LootingModule()
@@ -360,15 +415,19 @@ void LootingModule::tick(const TickContext& ctx)
         return;
     }
     const LootingSettings& settings = ctx.config->looting;
-    if (ctx.squad->inFight)
-    {
-        return;
-    }
     if (lastCheckMs_ != 0 && ctx.nowMs - lastCheckMs_ < (unsigned int)settings.checkIntervalMs)
     {
         return;
     }
     lastCheckMs_ = ctx.nowMs;
+
+    PassLog skips;
+    skips.left = 8;
+    skips.notedStanding = false;
+    if (ctx.squad->inFight)
+    {
+        NoteSkip(&skips, "The squad is still in a fight. Searching downed, unconscious, and dead bodies anyway.");
+    }
 
     const SquadSnapshot& squad = *ctx.squad;
     int budget = kBudget;
@@ -412,12 +471,18 @@ void LootingModule::tick(const TickContext& ctx)
                 {
                     continue;
                 }
-                if (!body->isDead() && !body->isDown())
+                if (!CanLootBody(body))
                 {
+                    if (!skips.notedStanding)
+                    {
+                        NoteSkip(&skips, "Left standing fighters alone. Only downed, unconscious, or dead bodies are searched.");
+                        skips.notedStanding = true;
+                    }
                     continue;
                 }
                 if (reference->_NV_isAlly(body, false))
                 {
+                    NoteSkip(&skips, "Skipped a downed ally.");
                     continue;
                 }
                 Ogre::Vector3 bodyPos = body->_NV_getPosition();
@@ -429,6 +494,7 @@ void LootingModule::tick(const TickContext& ctx)
                 float radius = (float)settings.lootRadiusM;
                 if (distance > radius * radius)
                 {
+                    NoteSkip(&skips, "A downed body is outside the loot radius.");
                     continue;
                 }
                 HeldScan scan;
@@ -448,6 +514,10 @@ void LootingModule::tick(const TickContext& ctx)
                         {
                             ksm::Logf(ksm::LOG_DEBUG, "Equipped a higher-grade weapon of the same type.");
                         }
+                        else
+                        {
+                            NoteSkip(&skips, "Could not unequip, remove, or give this weapon.");
+                        }
                         continue;
                     }
                     if (armorUser)
@@ -456,10 +526,20 @@ void LootingModule::tick(const TickContext& ctx)
                         {
                             ksm::Logf(ksm::LOG_DEBUG, "Equipped higher-coverage armour.");
                         }
+                        else
+                        {
+                            NoteSkip(&skips, "Could not unequip, remove, or give this armour.");
+                        }
                         continue;
                     }
                     if (!IsWhitelisted(item, settings) && !ShouldStockpile(item, settings))
                     {
+                        if (settings.stockpileToPackAnimals
+                            && (ksm::IsWeaponItem(item) || ksm::IsArmorItem(item))
+                            && !ksm::GearMeetsGrade(item, settings.minStockpileGrade))
+                        {
+                            NoteLowGrade(&skips, ksm::GearLevel(item), settings.minStockpileGrade);
+                        }
                         continue;
                     }
                     Character* dest = (settings.stockpileToPackAnimals && (ShouldStockpile(item, settings) || settings.stockpileAlwaysLoot))
@@ -469,9 +549,18 @@ void LootingModule::tick(const TickContext& ctx)
                     {
                         dest = AnyWithRoom(squad, item);
                     }
-                    if (dest && GiveAndMaybeEquip(body, scan.items[n].holder, item, dest, false, &budget))
+                    if (!dest)
+                    {
+                        NoteSkip(&skips, "No squad member or pack animal has room for this item.");
+                        continue;
+                    }
+                    if (GiveAndMaybeEquip(body, scan.items[n].holder, item, dest, false, &budget))
                     {
                         ksm::Logf(ksm::LOG_DEBUG, "Looted an item onto the squad.");
+                    }
+                    else
+                    {
+                        NoteSkip(&skips, "Could not unequip, remove, or give this item.");
                     }
                 }
             }

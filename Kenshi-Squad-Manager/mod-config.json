@@ -38,7 +38,7 @@
         "check_interval_ms": 2000
     },
     "looting": {
-        "_comment": "Runs only while the current squad is not in combat. min_stockpile_grade: 0 Prototype, 1 Shoddy, 2 Standard, 3 High, 4 Specialist, 5 Masterwork. always_loot_ids are GameData stringIDs. The Mod Config Menu shows the in-game item title for each id.",
+        "_comment": "Downed, unconscious, and dead bodies are looted even during a fight. min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. always_loot_ids are GameData stringIDs. The Always-Loot page shows the in-game item title for each id.",
         "enabled": true,
         "always_loot": true,
         "auto_equip_weapons": true,

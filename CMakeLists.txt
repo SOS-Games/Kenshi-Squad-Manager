@@ -82,6 +82,7 @@ endif()
 
 add_library(KenshiSquadManager SHARED
     src/json_mini.cpp
+    src/grade.cpp
     src/log.cpp
     src/config.cpp
     src/squad.cpp
@@ -93,6 +94,7 @@ add_library(KenshiSquadManager SHARED
     src/modules/feeding.cpp
     src/modules/looting.cpp
     src/mcm.cpp
+    src/mcm_loot.cpp
     src/plugin.cpp
 )
 
@@ -160,6 +162,7 @@ add_custom_command(TARGET KenshiSquadManager POST_BUILD
 add_executable(json_mini_test
     tests/json_mini_test.cpp
     src/json_mini.cpp
+    src/grade.cpp
     src/config.cpp
 )
 target_include_directories(json_mini_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
