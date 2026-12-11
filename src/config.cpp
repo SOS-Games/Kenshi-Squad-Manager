@@ -114,6 +114,7 @@ void ClampConfig(PluginConfig* config)
     config->feeding.humanDonorReserve = ClampInt(config->feeding.humanDonorReserve, 0, 30);
     config->feeding.checkIntervalMs = ClampInt(config->feeding.checkIntervalMs, 100, 60000);
     config->looting.minStockpileGrade = ClampInt(config->looting.minStockpileGrade, 0, 5);
+    config->looting.minArmorResistance = ClampDouble(config->looting.minArmorResistance, 0.0, 100.0);
     config->looting.lootRadiusM = ClampInt(config->looting.lootRadiusM, 1, 250);
     config->looting.checkIntervalMs = ClampInt(config->looting.checkIntervalMs, 100, 60000);
 
@@ -367,6 +368,12 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
             return false;
         }
         config->looting.minStockpileGrade = (int)number;
+        number = config->looting.minArmorResistance;
+        if (!ReadNumber(sectionBegin, sectionEnd, "min_armor_resistance", &number, error))
+        {
+            return false;
+        }
+        config->looting.minArmorResistance = number;
         number = config->looting.lootRadiusM;
         if (!ReadNumber(sectionBegin, sectionEnd, "loot_radius_m", &number, error))
         {
@@ -389,6 +396,53 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
                 *error = "always_loot_ids";
                 return false;
             }
+        }
+    }
+
+    // The picker used to be rows on the main page. Some saves still have the
+    // ids under alwaysLootIds, inside looting or at the top of the file.
+    // An empty always_loot_ids must not hide them. FindField only sees the
+    // object it is given, so both places are checked.
+    if (config->looting.alwaysLootIds.empty())
+    {
+        const char* legacyBegin = 0;
+        const char* legacyEnd = 0;
+        bool foundLegacy = false;
+        if (present && sectionBegin && FindField(sectionBegin, sectionEnd, "alwaysLootIds", &legacyBegin, &legacyEnd))
+        {
+            foundLegacy = true;
+        }
+        if (!foundLegacy && FindField(begin, end, "alwaysLootIds", &legacyBegin, &legacyEnd))
+        {
+            foundLegacy = true;
+        }
+        if (foundLegacy)
+        {
+            std::vector<std::string> legacy;
+            if (ParseStringArray(legacyBegin, legacyEnd, &legacy) && !legacy.empty())
+            {
+                config->looting.alwaysLootIds.swap(legacy);
+            }
+        }
+    }
+
+    if (!ReadSection(begin, end, "unload", &sectionBegin, &sectionEnd, &present, error))
+    {
+        return false;
+    }
+    if (present)
+    {
+        if (!ReadBool(sectionBegin, sectionEnd, "enabled", &config->unload.enabled, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "food", &config->unload.food, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "gear", &config->unload.gear, error))
+        {
+            return false;
         }
     }
 
@@ -443,9 +497,14 @@ void ApplyDefaultConfig(PluginConfig* config)
     config->looting.stockpileToPackAnimals = true;
     config->looting.stockpileAlwaysLoot = true;
     config->looting.minStockpileGrade = 2;
+    config->looting.minArmorResistance = 10.0;
     config->looting.lootRadiusM = 30;
     config->looting.checkIntervalMs = 1500;
     config->looting.alwaysLootIds.clear();
+
+    config->unload.enabled = true;
+    config->unload.food = true;
+    config->unload.gear = true;
 }
 
 bool LoadConfigFromText(const char* text, PluginConfig* config, const char** error)
@@ -684,7 +743,7 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     text.append(",\n        \"order_reissue_ms\": ");
     AppendInt(&text, config.healing.orderReissueMs);
     text.append("\n    },\n    \"feeding\": {\n");
-    text.append("        \"_comment\": \"Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200.\",\n");
+    text.append("        \"_comment\": \"Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200. A human donor keeps human_donor_reserve even when hungry. The hungriest member is fed first.\",\n");
     text.append("        \"enabled\": ");
     AppendBool(&text, config.feeding.enabled);
     text.append(",\n        \"hunger_threshold\": ");
@@ -700,7 +759,7 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     text.append(",\n        \"check_interval_ms\": ");
     AppendInt(&text, config.feeding.checkIntervalMs);
     text.append("\n    },\n    \"looting\": {\n");
-    text.append("        \"_comment\": \"min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. Downed, unconscious, and dead bodies are looted even during a fight. always_loot_ids are GameData stringIDs.\",\n");
+    text.append("        \"_comment\": \"min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. min_armor_resistance is the average of cut and blunt. Armour below it is not stockpiled or auto-equipped. always_loot_ids are GameData stringIDs. alwaysLootIds is read once if the snake_case list is empty.\",\n");
     text.append("        \"enabled\": ");
     AppendBool(&text, config.looting.enabled);
     text.append(",\n        \"always_loot\": ");
@@ -715,6 +774,8 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     AppendBool(&text, config.looting.stockpileAlwaysLoot);
     text.append(",\n        \"min_stockpile_grade\": ");
     AppendInt(&text, config.looting.minStockpileGrade);
+    text.append(",\n        \"min_armor_resistance\": ");
+    AppendNumber(&text, config.looting.minArmorResistance);
     text.append(",\n        \"loot_radius_m\": ");
     AppendInt(&text, config.looting.lootRadiusM);
     text.append(",\n        \"check_interval_ms\": ");
@@ -728,7 +789,15 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
         }
         AppendEscaped(&text, config.looting.alwaysLootIds[i]);
     }
-    text.append("]\n    }\n}\n");
+    text.append("]\n    },\n    \"unload\": {\n");
+    text.append("        \"_comment\": \"Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay.\",\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.unload.enabled);
+    text.append(",\n        \"food\": ");
+    AppendBool(&text, config.unload.food);
+    text.append(",\n        \"gear\": ");
+    AppendBool(&text, config.unload.gear);
+    text.append("\n    }\n}\n");
 
     std::string tempPath = std::string(path) + ".tmp";
     FILE* file = fopen(tempPath.c_str(), "wb");

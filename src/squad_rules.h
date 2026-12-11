@@ -21,8 +21,10 @@ inline bool NeedsCookedFood(float hunger, int foodCount, int threshold, int targ
     return hunger < (float)threshold && foodCount < target;
 }
 
-// Humans start at humanReserve. Anyone who eats and is already under the
-// hunger line keeps at least the target count. Pack animals start at 0.
+// Humans keep humanReserve even when they are already hungry, so a hungrier
+// squadmate can be given the rest. A pack animal keeps nothing unless it
+// eats and is already under the hunger line, in which case it keeps the
+// target count.
 inline int DonorFoodReserve(bool animal, bool eats, float hunger, int threshold, int humanReserve, int target)
 {
     int keep = 0;
@@ -34,11 +36,51 @@ inline int DonorFoodReserve(bool animal, bool eats, float hunger, int threshold,
     {
         keep = 0;
     }
-    if (eats && hunger < (float)threshold && target > keep)
+    if (animal && eats && hunger < (float)threshold && target > keep)
     {
         keep = target;
     }
     return keep;
+}
+
+// Food left in pockets when unloading at an outpost. Each eater keeps the
+// target count. A pack animal keeps the donor reserve.
+inline int CarryFoodKeep(bool animal, bool eats, float hunger, int threshold, int humanReserve, int target)
+{
+    if (!eats)
+    {
+        return 0;
+    }
+    if (animal)
+    {
+        return DonorFoodReserve(true, eats, hunger, threshold, humanReserve, target);
+    }
+    if (target < 1)
+    {
+        return 1;
+    }
+    return target;
+}
+
+// cut and blunt are the resistance numbers Kenshi stores on the armour, the
+// same figures the tooltip shows as percents. minimum <= 0 keeps every piece.
+// A resistance below 0 counts as 0. The average has to reach minimum.
+inline bool ArmorMeetsMinimum(float cut, float blunt, float minimum)
+{
+    if (minimum <= 0.0f)
+    {
+        return true;
+    }
+    if (cut < 0.0f)
+    {
+        cut = 0.0f;
+    }
+    if (blunt < 0.0f)
+    {
+        blunt = 0.0f;
+    }
+    float average = (cut + blunt) * 0.5f;
+    return average + 0.001f >= minimum;
 }
 
 // edibleByBoth is the overlap (the donor can eat it and so can the hungry

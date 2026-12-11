@@ -34,10 +34,15 @@ struct CookedPick
     Item* item;
     Inventory* holder;
     int spare;
+    int edible;
+    int ownerEdible;
     int raw;
     int rejected;
     bool usedGameList;
 };
+
+// Cut and blunt resistance on an armour piece. Other items report 0.
+void ArmorResistances(Item* item, float* cut, float* blunt);
 
 void PickSpareCooked(Character* owner, Character* eater, int keep, CookedPick* out);
 

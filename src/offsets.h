@@ -33,6 +33,7 @@ static const size_t kArmourPierce = 0x230; // float pierceResistance. Harpoon us
 
 // Include/kenshi/Item.h InventoryItemBase
 static const size_t kItemSlot = 0x110;     // AttachSlot slotType
+static const size_t kItemFullCharges = 0x114; // float originalFullChargeAmount. 0 means this item does not use charges.
 static const size_t kItemCharges = 0x118;  // float chargesLeft
 static const size_t kItemFunction = 0x124; // ItemFunction
 static const size_t kItemEquipped = 0x129; // bool isEquipped

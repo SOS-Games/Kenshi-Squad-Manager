@@ -7,6 +7,7 @@
 #include "modules/feeding.h"
 #include "modules/healing.h"
 #include "modules/looting.h"
+#include "modules/unload.h"
 #include "runtime.h"
 #include "squad.h"
 
@@ -28,6 +29,7 @@ namespace
 char g_configPath[MAX_PATH];
 PluginConfig g_config;
 bool g_haveConfig = false;
+bool g_allowEmptyWhitelist = false;
 long long g_configStamp = -1;
 unsigned int g_lastTickMs = 0;
 int g_lastSquadCount = -1;
@@ -36,8 +38,9 @@ CombatModule g_combat;
 HealingModule g_healing;
 FeedingModule g_feeding;
 LootingModule g_looting;
-IModule* g_modules[4] = { &g_combat, &g_healing, &g_feeding, &g_looting };
-static const int kModuleCount = 4;
+UnloadModule g_unload;
+IModule* g_modules[5] = { &g_combat, &g_healing, &g_feeding, &g_looting, &g_unload };
+static const int kModuleCount = 5;
 
 typedef void (*UpdateFn)(PlayerInterface*);
 UpdateFn g_originalUpdate = 0;
@@ -79,13 +82,14 @@ void ApplyLoadedConfig(const PluginConfig& config)
     {
         g_modules[i]->onConfigLoaded(g_config);
     }
-    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d feeding=%d looting=%d debug=%d.",
+    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d feeding=%d looting=%d unload=%d debug=%d.",
         g_config.enabled ? 1 : 0,
         g_config.tickIntervalMs,
         g_config.combat.enabled ? 1 : 0,
         g_config.healing.enabled ? 1 : 0,
         g_config.feeding.enabled ? 1 : 0,
         g_config.looting.enabled ? 1 : 0,
+        g_config.unload.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
 }
 
@@ -230,11 +234,28 @@ void SetConfigPath(const char* path)
     g_configPath[length] = 0;
 }
 
+void AllowEmptyWhitelist(bool allow)
+{
+    g_allowEmptyWhitelist = allow;
+}
+
 void CommitLiveConfig()
 {
     if (!g_haveConfig)
     {
         return;
+    }
+    // Opening the always-loot page before the item list is ready must not
+    // write an empty selection over ids that are already in the file.
+    if (!g_allowEmptyWhitelist && g_config.looting.alwaysLootIds.empty() && g_configPath[0])
+    {
+        PluginConfig disk;
+        const char* error = 0;
+        if (LoadConfigFile(g_configPath, &disk, &error) && !disk.looting.alwaysLootIds.empty())
+        {
+            g_config.looting.alwaysLootIds = disk.looting.alwaysLootIds;
+            Logf(LOG_DEBUG, "Kept saved always-loot ids. An empty list was not written over them.");
+        }
     }
     NormalizeConfig(&g_config);
     if (g_configPath[0] && !SaveConfigFile(g_configPath, g_config))
@@ -268,7 +289,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.1 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.2 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");
@@ -281,5 +302,5 @@ __declspec(dllexport) void startPlugin()
         ksm::Logf(ksm::LOG_ERROR, "Could not hook the player update. Squad automation will stay inactive.");
         return;
     }
-    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat, healing, feeding, and looting run on a timer. No hotkeys.");
+    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat, healing, feeding, looting, and outpost unloading run on a timer. No hotkeys.");
 }

@@ -107,6 +107,8 @@ void TestShippedConfig()
     Expect(config.looting.autoEquipWeapons && config.looting.autoEquipArmor, "shipped auto equip");
     Expect(config.looting.stockpileToPackAnimals && config.looting.stockpileAlwaysLoot, "shipped stockpile");
     Expect(config.looting.minStockpileGrade == 2, "shipped grade");
+    Expect(config.looting.minArmorResistance == 10.0, "shipped armour floor");
+    Expect(config.unload.enabled && config.unload.food && config.unload.gear, "shipped unload on");
     Expect(config.looting.lootRadiusM == 30, "shipped loot radius");
     Expect(config.looting.checkIntervalMs == 1500, "shipped loot interval");
     Expect(config.looting.alwaysLootIds.empty(), "shipped whitelist empty");
@@ -179,7 +181,39 @@ void TestFeedingLootingConfig()
     Expect(ksm::WhitelistContains(loaded.looting.alwaysLootIds, "hide-id"), "saved hide id");
     Expect(ksm::WhitelistContains(loaded.looting.alwaysLootIds, "meat-id"), "saved meat id");
     Expect(loaded.combat.orderReissueMs == 2500, "save keeps combat defaults");
+    Expect(loaded.looting.minArmorResistance == 10.0, "save keeps armour floor");
+    Expect(loaded.unload.enabled && loaded.unload.food && loaded.unload.gear, "save keeps unload");
     remove(path);
+
+    const char* legacy =
+        "{\n"
+        "  \"looting\": {\n"
+        "    \"always_loot_ids\": [],\n"
+        "    \"alwaysLootIds\": [\"raw-meat-id\", \"raw-meat-id\"]\n"
+        "  }\n"
+        "}";
+    PluginConfig migrated;
+    Expect(ksm::LoadConfigFromText(legacy, &migrated, &error), "legacy whitelist loads");
+    Expect(migrated.looting.alwaysLootIds.size() == 1, "legacy id is kept once");
+    Expect(ksm::WhitelistContains(migrated.looting.alwaysLootIds, "raw-meat-id"), "legacy raw meat id");
+
+    const char* currentWins =
+        "{\n"
+        "  \"looting\": {\n"
+        "    \"always_loot_ids\": [\"hide-id\"],\n"
+        "    \"alwaysLootIds\": [\"raw-meat-id\"]\n"
+        "  }\n"
+        "}";
+    PluginConfig current;
+    Expect(ksm::LoadConfigFromText(currentWins, &current, &error), "current whitelist loads");
+    Expect(ksm::WhitelistContains(current.looting.alwaysLootIds, "hide-id"), "snake_case id wins");
+    Expect(!ksm::WhitelistContains(current.looting.alwaysLootIds, "raw-meat-id"), "legacy id is not mixed in");
+
+    PluginConfig floor;
+    Expect(ksm::LoadConfigFromText("{\"looting\": {\"min_armor_resistance\": 250}}", &floor, &error), "load armour floor");
+    Expect(floor.looting.minArmorResistance == 100.0, "armour floor clamps high");
+    Expect(ksm::LoadConfigFromText("{\"unload\": {\"enabled\": false, \"food\": false}}", &floor, &error), "load unload");
+    Expect(!floor.unload.enabled && !floor.unload.food && floor.unload.gear, "unload toggles load and the missing one stays on");
 }
 
 void TestGradeBands()
@@ -228,14 +262,25 @@ void TestSquadRules()
     Expect(ksm::NeedsCookedFood(219.0f, 1, 220, 2), "one short of the target still needs food");
 
     Expect(ksm::DonorFoodReserve(false, true, 250.0f, 220, 1, 2) == 1, "a full human keeps the reserve");
-    Expect(ksm::DonorFoodReserve(false, true, 180.0f, 220, 1, 2) == 2, "a hungry human keeps the target");
+    Expect(ksm::DonorFoodReserve(false, true, 180.0f, 220, 1, 2) == 1, "a hungry human still keeps only the reserve");
     Expect(ksm::DonorFoodReserve(true, true, 250.0f, 220, 1, 2) == 0, "a full pack animal keeps nothing");
     Expect(ksm::DonorFoodReserve(true, true, 180.0f, 220, 1, 2) == 2, "a hungry pack animal keeps the target");
     Expect(ksm::DonorFoodReserve(false, false, 100.0f, 220, 1, 2) == 1, "a human who does not eat still keeps the reserve");
+    Expect(ksm::CarryFoodKeep(false, true, 180.0f, 220, 1, 2) == 2, "an eater keeps the target when unloading");
+    Expect(ksm::CarryFoodKeep(true, true, 250.0f, 220, 1, 2) == 0, "a full pack animal unloads its food");
+    Expect(ksm::CarryFoodKeep(true, true, 180.0f, 220, 1, 2) == 2, "a hungry pack animal keeps the target when unloading");
+    Expect(ksm::CarryFoodKeep(false, false, 100.0f, 220, 1, 2) == 0, "someone who does not eat does not keep food");
+
+    Expect(!ksm::ArmorMeetsMinimum(0.0f, 4.0f, 10.0f), "a bandana is under the armour floor");
+    Expect(!ksm::ArmorMeetsMinimum(8.0f, 4.0f, 10.0f), "a rag shirt is under the armour floor");
+    Expect(!ksm::ArmorMeetsMinimum(12.0f, 6.0f, 10.0f), "a cloth shirt is under the armour floor");
+    Expect(ksm::ArmorMeetsMinimum(30.0f, 15.0f, 10.0f), "leather armour clears the floor");
+    Expect(ksm::ArmorMeetsMinimum(8.0f, 4.0f, 0.0f), "a floor of 0 keeps every piece");
+    Expect(ksm::ArmorMeetsMinimum(-2.0f, 4.0f, 2.0f), "a negative resistance counts as zero");
 
     Expect(ksm::SpareFoodStacks(5, 0, 0) == 5, "pack food the animal cannot eat is all spare");
     Expect(ksm::SpareFoodStacks(2, 2, 1) == 1, "a human reserve locks one shared piece");
-    Expect(ksm::SpareFoodStacks(2, 2, 2) == 0, "a hungry donor's target is not spare");
+    Expect(ksm::SpareFoodStacks(2, 2, 2) == 0, "keeping two leaves no spare");
     Expect(ksm::SpareFoodStacks(3, 0, 1) == 3, "reserve does not lock food the donor cannot eat");
 
     Expect(ksm::WeaponSlotToReplace(50, 1, -1, -1, -1, -1) == 0, "empty hands stay empty");
