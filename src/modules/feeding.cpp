@@ -72,20 +72,11 @@ bool CanDonate(const SquadMember& member, const FeedingSettings& settings)
     return settings.pullFromSquad;
 }
 
-void LogDonorMiss(float hunger, const ksm::CookedPick& pick)
+void LogDonorSkip(float recipientHunger, float donorHunger, const char* reason, int edible, int keep, int spare)
 {
-    if (pick.rejected > 0)
-    {
-        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. Cooked food is there, but this race cannot eat it.", hunger);
-    }
-    else if (pick.raw > 0)
-    {
-        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. The food found is raw, not cooked.", hunger);
-    }
-    else
-    {
-        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. No cooked food in that inventory or backpack.", hunger);
-    }
+    ksm::Logf(ksm::LOG_DEBUG,
+        "Feeding: skipped a donor at hunger %.0f for recipient hunger %.0f. %s Edible %d, reserve %d, spare %d.",
+        donorHunger, recipientHunger, reason, edible, keep, spare);
 }
 
 }
@@ -172,17 +163,11 @@ void FeedingModule::tick(const TickContext& ctx)
             best.item = 0;
             best.holder = 0;
             best.spare = 0;
+            best.edible = 0;
+            best.ownerEdible = 0;
             best.raw = 0;
             best.rejected = 0;
             best.usedGameList = false;
-            ksm::CookedPick miss;
-            miss.item = 0;
-            miss.holder = 0;
-            miss.spare = 0;
-            miss.raw = 0;
-            miss.rejected = 0;
-            miss.usedGameList = false;
-            bool sawDonor = false;
             for (int i = 0; i < squad.memberCount; ++i)
             {
                 bool alreadySkipped = false;
@@ -194,11 +179,25 @@ void FeedingModule::tick(const TickContext& ctx)
                         break;
                     }
                 }
-                if (alreadySkipped || i == hungry || !CanDonate(squad.members[i], settings))
+                if (alreadySkipped || i == hungry || !squad.members[i].character || squad.members[i].dead)
                 {
                     continue;
                 }
-                sawDonor = true;
+                if (!CanDonate(squad.members[i], settings))
+                {
+                    bool pack = squad.members[i].animal && ksm::IsPackAnimal(squad.members[i].character);
+                    LogDonorSkip(hunger[hungry], hunger[i],
+                        pack ? "Pull from pack animals is off." : "Pull from squad is off.",
+                        0, 0, 0);
+                    continue;
+                }
+                // A lower hunger number is hungrier. Do not strip that donor
+                // to feed someone who is doing better.
+                if (hunger[i] + 0.5f < hunger[hungry])
+                {
+                    LogDonorSkip(hunger[hungry], hunger[i], "The donor is hungrier than the recipient.", 0, 0, 0);
+                    continue;
+                }
                 int keep = ksm::DonorFoodReserve(
                     squad.members[i].animal,
                     EatsFood(squad.members[i]),
@@ -208,26 +207,36 @@ void FeedingModule::tick(const TickContext& ctx)
                     settings.targetFoodCount);
                 ksm::CookedPick pick;
                 ksm::PickSpareCooked(squad.members[i].character, who, keep, &pick);
-                if (pick.raw > miss.raw)
+                if (!(pick.spare > 0 && pick.item))
                 {
-                    miss.raw = pick.raw;
+                    const char* reason = "No cooked food in that inventory or backpack.";
+                    if (pick.rejected > 0 && pick.edible <= 0)
+                    {
+                        reason = "Cooked food is there, but this race cannot eat it.";
+                    }
+                    else if (pick.raw > 0 && pick.edible <= 0)
+                    {
+                        reason = "The food found is raw, not cooked.";
+                    }
+                    else if (pick.edible > 0)
+                    {
+                        reason = "The reserve holds the edible food.";
+                    }
+                    LogDonorSkip(hunger[hungry], hunger[i], reason, pick.edible, keep, pick.spare);
+                    continue;
                 }
-                if (pick.rejected > miss.rejected)
-                {
-                    miss.rejected = pick.rejected;
-                }
-                if (pick.spare > best.spare && pick.item)
+                if (pick.spare > best.spare)
                 {
                     donor = i;
                     best = pick;
                 }
+                else
+                {
+                    LogDonorSkip(hunger[hungry], hunger[i], "Another donor was chosen.", pick.edible, keep, pick.spare);
+                }
             }
             if (donor < 0 || !best.item)
             {
-                if (sawDonor)
-                {
-                    LogDonorMiss(hunger[hungry], miss);
-                }
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f, no spare cooked food on the squad or pack animals.", hunger[hungry]);
                 break;
             }

@@ -60,9 +60,21 @@ struct LootingSettings
     bool stockpileToPackAnimals;
     bool stockpileAlwaysLoot;
     int minStockpileGrade;
+    // Average of cut and blunt resistance. Armour below this is not
+    // stockpiled and is not auto-equipped, whatever its grade. 0 disables it.
+    double minArmorResistance;
     int lootRadiusM;
     int checkIntervalMs;
     std::vector<std::string> alwaysLootIds;
+};
+
+// Runs only while the selected squad is inside one of the player's outposts.
+// A house owned in an NPC town is not an outpost and is left alone.
+struct UnloadSettings
+{
+    bool enabled;
+    bool food;
+    bool gear;
 };
 
 struct PluginConfig
@@ -74,6 +86,7 @@ struct PluginConfig
     HealingSettings healing;
     FeedingSettings feeding;
     LootingSettings looting;
+    UnloadSettings unload;
 };
 
 namespace ksm

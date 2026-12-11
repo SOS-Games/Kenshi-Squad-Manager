@@ -97,13 +97,49 @@ bool IsWhitelisted(Item* item, const LootingSettings& settings)
     return ksm::WhitelistContains(settings.alwaysLootIds, ItemStringId(item));
 }
 
+bool ArmorPassesFloor(Item* item, const LootingSettings& settings)
+{
+    if (!ksm::IsArmorItem(item))
+    {
+        return true;
+    }
+    float cut = 0.0f;
+    float blunt = 0.0f;
+    ksm::ArmorResistances(item, &cut, &blunt);
+    return ksm::ArmorMeetsMinimum(cut, blunt, (float)settings.minArmorResistance);
+}
+
 bool ShouldStockpile(Item* item, const LootingSettings& settings)
 {
     if (!settings.stockpileToPackAnimals || !item)
     {
         return false;
     }
+    // Thin clothing stays out of the pack whatever its manufacturer grade.
+    // A whitelist id is still looted by the pickup path; it is not stockpiled
+    // as armour when it is under the resistance floor.
+    if (ksm::IsArmorItem(item) && !ArmorPassesFloor(item, settings))
+    {
+        return false;
+    }
     if ((ksm::IsWeaponItem(item) || ksm::IsArmorItem(item)) && ksm::GearMeetsGrade(item, settings.minStockpileGrade))
+    {
+        return true;
+    }
+    return settings.stockpileAlwaysLoot && IsWhitelisted(item, settings);
+}
+
+bool SendToPack(Item* item, const LootingSettings& settings)
+{
+    if (!settings.stockpileToPackAnimals)
+    {
+        return false;
+    }
+    if (ksm::IsArmorItem(item) && !ArmorPassesFloor(item, settings))
+    {
+        return false;
+    }
+    if (ShouldStockpile(item, settings))
     {
         return true;
     }
@@ -635,7 +671,7 @@ void LootingModule::tick(const TickContext& ctx)
                         continue;
                     }
                     Character* weaponUser = (settings.autoEquipWeapons && ksm::IsWeaponItem(item)) ? BestWeaponUser(squad, item) : 0;
-                    Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item)) ? BestArmorUser(squad, item) : 0;
+                    Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item) && ArmorPassesFloor(item, settings)) ? BestArmorUser(squad, item) : 0;
                     if (weaponUser)
                     {
                         if (GiveAndMaybeEquip(body, scan.items[n].holder, item, weaponUser, true, PackWithRoom(squad, item), &budget))
@@ -670,9 +706,7 @@ void LootingModule::tick(const TickContext& ctx)
                         }
                         continue;
                     }
-                    Character* dest = (settings.stockpileToPackAnimals && (ShouldStockpile(item, settings) || settings.stockpileAlwaysLoot))
-                        ? PackWithRoom(squad, item)
-                        : 0;
+                    Character* dest = SendToPack(item, settings) ? PackWithRoom(squad, item) : 0;
                     if (!dest)
                     {
                         dest = AnyWithRoom(squad, item);
@@ -713,7 +747,7 @@ void LootingModule::tick(const TickContext& ctx)
                     continue;
                 }
                 Character* weaponUser = (settings.autoEquipWeapons && ksm::IsWeaponItem(item)) ? BestWeaponUser(squad, item) : 0;
-                Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item)) ? BestArmorUser(squad, item) : 0;
+                Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item) && ArmorPassesFloor(item, settings)) ? BestArmorUser(squad, item) : 0;
                 if (weaponUser)
                 {
                     GiveAndMaybeEquip(0, 0, item, weaponUser, true, PackWithRoom(squad, item), &budget);
@@ -728,7 +762,7 @@ void LootingModule::tick(const TickContext& ctx)
                 {
                     continue;
                 }
-                Character* dest = settings.stockpileToPackAnimals ? PackWithRoom(squad, item) : 0;
+                Character* dest = SendToPack(item, settings) ? PackWithRoom(squad, item) : 0;
                 if (!dest)
                 {
                     dest = AnyWithRoom(squad, item);
@@ -785,7 +819,7 @@ void LootingModule::tick(const TickContext& ctx)
                     continue;
                 }
             }
-            if (settings.autoEquipArmor && ksm::IsArmorItem(item))
+            if (settings.autoEquipArmor && ksm::IsArmorItem(item) && ArmorPassesFloor(item, settings))
             {
                 Character* dest = BestArmorUser(squad, item);
                 if (dest && dest != who && HasPendingArmor(dest, ksm::ArmorSlot(item)))

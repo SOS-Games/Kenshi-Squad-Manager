@@ -54,8 +54,12 @@ enum Bind
     B_STOCKPILE,
     B_STOCKPILE_LOOT,
     B_GRADE,
+    B_MIN_ARMOR,
     B_LOOT_RADIUS,
     B_LOOT_INTERVAL,
+    B_UNLOAD,
+    B_UNLOAD_FOOD,
+    B_UNLOAD_GEAR,
     B_COUNT
 };
 
@@ -120,6 +124,9 @@ int __cdecl GetBool(void* ud, int* out)
     case B_AUTO_ARMOR: value = config->looting.autoEquipArmor; break;
     case B_STOCKPILE: value = config->looting.stockpileToPackAnimals; break;
     case B_STOCKPILE_LOOT: value = config->looting.stockpileAlwaysLoot; break;
+    case B_UNLOAD: value = config->unload.enabled; break;
+    case B_UNLOAD_FOOD: value = config->unload.food; break;
+    case B_UNLOAD_GEAR: value = config->unload.gear; break;
     default: return 1;
     }
     *out = value ? 1 : 0;
@@ -157,6 +164,9 @@ int __cdecl SetBool(void* ud, int value, char* err, unsigned errSize)
     case B_AUTO_ARMOR: config->looting.autoEquipArmor = flag; break;
     case B_STOCKPILE: config->looting.stockpileToPackAnimals = flag; break;
     case B_STOCKPILE_LOOT: config->looting.stockpileAlwaysLoot = flag; break;
+    case B_UNLOAD: config->unload.enabled = flag; break;
+    case B_UNLOAD_FOOD: config->unload.food = flag; break;
+    case B_UNLOAD_GEAR: config->unload.gear = flag; break;
     default:
         if (err && errSize > 0)
         {
@@ -242,6 +252,7 @@ int __cdecl GetFloat(void* ud, float* out)
     case B_NEAR_DEATH: *out = (float)config->combat.nearDeathHealthFraction; break;
     case B_HEAL_RADIUS: *out = (float)config->healing.hostileClearRadiusM; break;
     case B_MIN_AID: *out = (float)config->healing.minAidScore; break;
+    case B_MIN_ARMOR: *out = (float)config->looting.minArmorResistance; break;
     default: return 1;
     }
     return 0;
@@ -259,6 +270,7 @@ int __cdecl SetFloat(void* ud, float value, char* err, unsigned errSize)
     case B_NEAR_DEATH: config->combat.nearDeathHealthFraction = value; break;
     case B_HEAL_RADIUS: config->healing.hostileClearRadiusM = value; break;
     case B_MIN_AID: config->healing.minAidScore = value; break;
+    case B_MIN_ARMOR: config->looting.minArmorResistance = value; break;
     default:
         if (err && errSize > 0)
         {
@@ -311,7 +323,7 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
     api->beginMod(api, "KenshiSquadManager", "Kenshi Squad Manager", 0, 0);
     if (api->version >= 2 && api->info)
     {
-        api->info(api, "Automates the squad you currently have selected: combat, healing, feeding, and looting. Settings save to mod-config.json.");
+        api->info(api, "Automates the squad you currently have selected: combat, healing, feeding, looting, and unloading at your outposts. Settings save to mod-config.json.");
     }
 
     api->section(api, "General");
@@ -346,7 +358,7 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
     AddInt(api, "Target food count", "Cooked food to keep on each character who eats.", B_TARGET_FOOD, 1, 30, "2");
     AddToggle(api, "Pull from squad", "Take cooked food from other squad members, leaving the human reserve.", B_PULL_SQUAD, "1");
     AddToggle(api, "Pull from pack animals", "Take cooked food from pack animals in this squad.", B_PULL_PACK, "1");
-    AddInt(api, "Human donor reserve", "Cooked food a human donor keeps. Hungry donors also keep the target count.", B_HUMAN_RESERVE, 0, 30, "1");
+    AddInt(api, "Human donor reserve", "Cooked food a human donor keeps, including when that donor is hungry. The hungriest member is fed first. A hungrier donor is not stripped.", B_HUMAN_RESERVE, 0, 30, "1");
     AddInt(api, "Feeding interval", "Milliseconds between feeding checks.", B_FEED_INTERVAL, 100, 60000, "2000");
 
     api->section(api, "Looting and gear");
@@ -364,8 +376,14 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
         "Spare weapons and armour below this grade stay put. Standard is level 36 through 50. Higher grades are kept too.",
         &GetInt, &SetInt, &g_id[B_GRADE], kGrades, kGradeLabels, 6, 0);
     AddDefault(api, "2");
+    AddNumber(api, "Minimum armour resistance", "Average of cut and blunt resistance. Armour below this is never stockpiled or auto-equipped, at any grade. 10 drops bandanas, rag shirts, and cloth shirts. Leather and metal armour stay. 0 keeps every piece. Whitelist items are still picked up.", B_MIN_ARMOR, 0.0f, 100.0f, 1, "10");
     AddInt(api, "Loot radius", "Metres around a squad member. Downed, unconscious, or dead enemies and loose items inside it can be looted.", B_LOOT_RADIUS, 1, 250, "30");
     AddInt(api, "Looting interval", "Milliseconds between looting checks.", B_LOOT_INTERVAL, 100, 60000, "1500");
+
+    api->section(api, "Outpost unloading");
+    AddToggle(api, "Unload at outposts", "When this squad is inside one of your outposts, move items into your storage there. Houses you own in NPC towns are left alone.", B_UNLOAD, "1");
+    AddToggle(api, "Unload food and ingredients", "Raw meat, food, and crafting ingredients go into the matching storage. General storage is used when nothing matches.", B_UNLOAD_FOOD, "1");
+    AddToggle(api, "Unload weapons and armour", "Unequipped weapons and armour go into weapon and armour storage, or general storage when nothing matches.", B_UNLOAD_GEAR, "1");
 
     api->section(api, "Logging");
     AddToggle(api, "Debug logging", "Extra lines in RE_Kenshi_log.txt.", B_DEBUG, "0");

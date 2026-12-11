@@ -28,7 +28,7 @@
         "order_reissue_ms": 3000
     },
     "feeding": {
-        "_comment": "Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200. Skeletons and other races with no hunger are skipped. Raw meat is not handed out as cooked food.",
+        "_comment": "Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200. A human donor keeps human_donor_reserve even when hungry. The hungriest member is fed first. Skeletons and other races with no hunger are skipped. Raw meat is not handed out as cooked food.",
         "enabled": true,
         "hunger_threshold": 220,
         "target_food_count": 2,
@@ -38,7 +38,7 @@
         "check_interval_ms": 2000
     },
     "looting": {
-        "_comment": "Downed, unconscious, and dead bodies are looted even during a fight. min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. always_loot_ids are GameData stringIDs. The Always-Loot page shows the in-game item title for each id.",
+        "_comment": "Downed, unconscious, and dead bodies are looted even during a fight. min_stockpile_grade uses level_0_100 bands: 0 Prototype 0-15, 1 Shoddy 16-35, 2 Standard 36-50, 3 High 51-65, 4 Specialist 66-80, 5 Masterwork 81+. min_armor_resistance is the average of cut and blunt. Armour below it is not stockpiled or auto-equipped. always_loot_ids are GameData stringIDs. alwaysLootIds is read once if that list is empty. The Always-Loot page shows the in-game item title for each id.",
         "enabled": true,
         "always_loot": true,
         "auto_equip_weapons": true,
@@ -46,8 +46,15 @@
         "stockpile_to_pack_animals": true,
         "stockpile_always_loot": true,
         "min_stockpile_grade": 2,
+        "min_armor_resistance": 10,
         "loot_radius_m": 30,
         "check_interval_ms": 1500,
         "always_loot_ids": []
+    },
+    "unload": {
+        "_comment": "Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay.",
+        "enabled": true,
+        "food": true,
+        "gear": true
     }
 }

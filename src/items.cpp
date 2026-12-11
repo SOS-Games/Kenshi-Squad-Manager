@@ -502,7 +502,11 @@ bool IsCookedFood(Item* item, Character* who)
     {
         return false;
     }
-    if (ReadFloat(item, kItemCharges) <= 0.0f && !item->isGoodFood())
+    // A fresh stack often has both charge fields at 0 because that item does
+    // not use charges. Only an item whose full-charge amount is set, and
+    // whose charges are spent, is empty.
+    float fullCharges = ReadFloat(item, kItemFullCharges);
+    if (fullCharges > 0.0f && ReadFloat(item, kItemCharges) <= 0.0f && !item->isGoodFood())
     {
         return false;
     }
@@ -511,7 +515,13 @@ bool IsCookedFood(Item* item, Character* who)
     {
         return false;
     }
-    return race->canEat(item, who->isAnimal() != 0);
+    bool animal = who->isAnimal() != 0;
+    if (race->canEat(item, animal))
+    {
+        return true;
+    }
+    GameData* eaten = item->getGameData();
+    return eaten && race->canEat(eaten, animal);
 }
 
 int CountCookedFood(Character* who)
@@ -575,6 +585,8 @@ void PickSpareCooked(Character* owner, Character* eater, int keep, CookedPick* o
     out->item = 0;
     out->holder = 0;
     out->spare = 0;
+    out->edible = 0;
+    out->ownerEdible = 0;
     out->raw = 0;
     out->rejected = 0;
     out->usedGameList = false;
@@ -596,14 +608,20 @@ void PickSpareCooked(Character* owner, Character* eater, int keep, CookedPick* o
     {
         Inventory* holder = 0;
         Item* found = GameCookedFood(owner, eater, &holder);
-        if (found && (keep == 0 || !IsCookedFood(found, owner)))
+        if (found)
         {
             walk.first = found;
             walk.firstHolder = holder;
             walk.edible = 1;
+            if (IsCookedFood(found, owner))
+            {
+                walk.both = 1;
+            }
             out->usedGameList = true;
         }
     }
+    out->edible = walk.edible;
+    out->ownerEdible = walk.both;
     out->spare = SpareFoodStacks(walk.edible, walk.both, keep);
     out->raw = walk.raw;
     out->rejected = walk.rejected;
@@ -643,6 +661,35 @@ bool IsArmorItem(Item* item)
 bool GearMeetsGrade(Item* item, int grade)
 {
     return LevelMeetsGrade(GearLevel(item), grade);
+}
+
+void ArmorResistances(Item* item, float* cut, float* blunt)
+{
+    if (cut)
+    {
+        *cut = 0.0f;
+    }
+    if (blunt)
+    {
+        *blunt = 0.0f;
+    }
+    if (!item)
+    {
+        return;
+    }
+    Armour* armour = item->isArmour();
+    if (!armour)
+    {
+        return;
+    }
+    if (cut)
+    {
+        *cut = ReadFloat(armour, kArmourCut);
+    }
+    if (blunt)
+    {
+        *blunt = ReadFloat(armour, kArmourBlunt);
+    }
 }
 
 float ArmorScore(Item* item)

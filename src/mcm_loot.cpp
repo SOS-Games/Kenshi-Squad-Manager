@@ -50,6 +50,9 @@ int g_availablePick = -1;
 int g_selectedPick = -1;
 int g_width = 0;
 int g_height = 0;
+int g_catalogCount = -1;
+int g_raiseFrames = 0;
+int g_fillRetries = 0;
 bool g_frameHooked = false;
 bool g_filling = false;
 bool g_closing = false;
@@ -233,6 +236,7 @@ bool AddId(const std::string& id)
         return false;
     }
     config->looting.alwaysLootIds.push_back(id);
+    ksm::AllowEmptyWhitelist(false);
     ksm::CommitLiveConfig();
     return true;
 }
@@ -255,6 +259,7 @@ bool RemoveId(const std::string& id)
                 ++it;
             }
             ids.erase(it);
+            ksm::AllowEmptyWhitelist(ids.empty());
             ksm::CommitLiveConfig();
             return true;
         }
@@ -550,6 +555,25 @@ void MakeFrame(MyGUI::Widget* parent, int left, int top, int width, int height)
     }
 }
 
+void RaiseToFront(MyGUI::Widget* widget)
+{
+    if (!widget)
+    {
+        return;
+    }
+    MyGUI::Widget* parent = widget->getParent();
+    if (!parent)
+    {
+        return;
+    }
+    // Later siblings paint over earlier ones. RE_Kenshi's settings buttons are
+    // created on this pane after the custom area, so the area has to move to
+    // the front or those labels show through the selected-items header.
+    widget->detachFromWidget();
+    widget->attachToWidget(parent);
+    widget->setVisible(true);
+}
+
 void PrepareScroll(MyGUI::ScrollView* view)
 {
     if (!view)
@@ -581,10 +605,13 @@ void Build(MyGUI::Widget* parent)
     }
     int width = parent->getWidth();
     int height = parent->getHeight();
-    g_width = width;
-    g_height = height;
+    // Do not remember a size we did not build for. The page is often attached
+    // before the pane has a real layout, and latching that size meant the
+    // next frames never tried again.
     if (width < 80 || height < 80)
     {
+        g_width = 0;
+        g_height = 0;
         return;
     }
 
@@ -679,7 +706,14 @@ void Build(MyGUI::Widget* parent)
     g_filling = true;
     g_searchBox->setOnlyText(g_search);
     g_filling = false;
+    g_width = width;
+    g_height = height;
+    g_catalogCount = -1;
+    g_fillRetries = 0;
+    g_raiseFrames = 4;
     FillLists();
+    RaiseToFront(parent);
+    RaiseToFront(g_root);
 }
 
 void OnFrame(float)
@@ -690,7 +724,7 @@ void OnFrame(float)
     }
     int width = g_parent->getWidth();
     int height = g_parent->getHeight();
-    if (width != g_width || height != g_height)
+    if (!g_root)
     {
         if (width >= 80 && height >= 80)
         {
@@ -698,9 +732,59 @@ void OnFrame(float)
         }
         return;
     }
-    if (!g_root)
+    if (width != g_width || height != g_height)
     {
-        return;
+        int widthDelta = width - g_width;
+        int heightDelta = height - g_height;
+        if (widthDelta < 0)
+        {
+            widthDelta = -widthDelta;
+        }
+        if (heightDelta < 0)
+        {
+            heightDelta = -heightDelta;
+        }
+        // Bringing the panel forward can nudge the reported size. A real
+        // resize still rebuilds. A one-pixel nudge must not, or the page
+        // would be destroyed and created on every frame.
+        if (widthDelta > 8 || heightDelta > 8)
+        {
+            if (width >= 80 && height >= 80)
+            {
+                Build(g_parent);
+            }
+            return;
+        }
+        g_width = width;
+        g_height = height;
+    }
+    if (g_raiseFrames > 0)
+    {
+        g_raiseFrames -= 1;
+        RaiseToFront(g_parent);
+        if (g_root)
+        {
+            RaiseToFront(g_root);
+        }
+    }
+    int catalogCount = 0;
+    if (ksm::EnsureItemCatalog())
+    {
+        catalogCount = ksm::CatalogSize();
+    }
+    if (catalogCount != g_catalogCount)
+    {
+        g_catalogCount = catalogCount;
+        g_dirty = true;
+        g_fillRetries = 0;
+    }
+    PluginConfig* config = ksm::LiveConfig();
+    bool expectSelected = config && !config->looting.alwaysLootIds.empty();
+    bool expectAvailable = catalogCount > 0 && g_search.empty();
+    if (g_fillRetries < 8 && ((expectSelected && g_selectedRows.empty()) || (expectAvailable && g_availableRows.empty())))
+    {
+        g_fillRetries += 1;
+        g_dirty = true;
     }
     if (g_dirty)
     {
@@ -732,6 +816,11 @@ void __cdecl Detach(void*)
         g_frameHooked = false;
     }
     g_parent = 0;
+    g_width = 0;
+    g_height = 0;
+    g_catalogCount = -1;
+    g_raiseFrames = 0;
+    g_fillRetries = 0;
     g_dirty = false;
     g_closing = false;
 }
