@@ -53,9 +53,11 @@
         "always_loot_ids": []
     },
     "unload": {
-        "_comment": "Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay.",
+        "_comment": "Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay. allow_general_food is off so meat stays on the animal unless a matching box accepts it. allow_general_gear lets weapons and armour use a camp chest when no weapon or armour box accepts them.",
         "enabled": true,
         "food": true,
-        "gear": true
+        "gear": true,
+        "allow_general_food": false,
+        "allow_general_gear": true
     }
 }

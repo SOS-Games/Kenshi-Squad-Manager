@@ -326,6 +326,36 @@ Character* AnyWithRoom(const SquadSnapshot& squad, Item* item)
     return 0;
 }
 
+static const int kFailedCap = 64;
+Item* g_failedEquip[kFailedCap];
+int g_failedCount = 0;
+
+bool EquipAlreadyFailed(Item* item)
+{
+    if (!item)
+    {
+        return false;
+    }
+    for (int i = 0; i < g_failedCount; ++i)
+    {
+        if (g_failedEquip[i] == item)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void RememberEquipFail(Item* item)
+{
+    if (!item || EquipAlreadyFailed(item) || g_failedCount >= kFailedCap)
+    {
+        return;
+    }
+    g_failedEquip[g_failedCount] = item;
+    g_failedCount += 1;
+}
+
 bool SendGear(Character* current, Item* item, Character* sink)
 {
     if (!current || !sink || !item || current == sink || !sink->isValid())
@@ -354,6 +384,10 @@ bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character
     {
         return false;
     }
+    if (equip && EquipAlreadyFailed(item))
+    {
+        return false;
+    }
     int howMany = 1;
     if (!equip && !ksm::IsWeaponItem(item) && !ksm::IsArmorItem(item))
     {
@@ -378,6 +412,8 @@ bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character
         bool equipped = ksm::EquipOwnedItem(to, placed, &displaced);
         if (!ksm::KeepGearAfterTransfer(true, equipped))
         {
+            RememberEquipFail(item);
+            RememberEquipFail(placed);
             Character* sink = 0;
             if (from && from != to)
             {

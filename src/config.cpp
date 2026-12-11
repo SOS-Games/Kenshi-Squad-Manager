@@ -465,6 +465,14 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
         {
             return false;
         }
+        if (!ReadBool(sectionBegin, sectionEnd, "allow_general_food", &config->unload.allowGeneralFood, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "allow_general_gear", &config->unload.allowGeneralGear, error))
+        {
+            return false;
+        }
     }
 
     ClampConfig(config);
@@ -528,6 +536,8 @@ void ApplyDefaultConfig(PluginConfig* config)
     config->unload.enabled = true;
     config->unload.food = true;
     config->unload.gear = true;
+    config->unload.allowGeneralFood = false;
+    config->unload.allowGeneralGear = true;
 }
 
 bool LoadConfigFromText(const char* text, PluginConfig* config, const char** error)
@@ -821,6 +831,10 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     AppendBool(&text, config.unload.food);
     text.append(",\n        \"gear\": ");
     AppendBool(&text, config.unload.gear);
+    text.append(",\n        \"allow_general_food\": ");
+    AppendBool(&text, config.unload.allowGeneralFood);
+    text.append(",\n        \"allow_general_gear\": ");
+    AppendBool(&text, config.unload.allowGeneralGear);
     text.append("\n    }\n}\n");
 
     std::string tempPath = std::string(path) + ".tmp";

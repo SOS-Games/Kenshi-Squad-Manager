@@ -60,6 +60,7 @@ enum Bind
     B_UNLOAD,
     B_UNLOAD_FOOD,
     B_UNLOAD_GEAR,
+    B_UNLOAD_GENERAL_FOOD,
     B_COUNT
 };
 
@@ -127,6 +128,7 @@ int __cdecl GetBool(void* ud, int* out)
     case B_UNLOAD: value = config->unload.enabled; break;
     case B_UNLOAD_FOOD: value = config->unload.food; break;
     case B_UNLOAD_GEAR: value = config->unload.gear; break;
+    case B_UNLOAD_GENERAL_FOOD: value = config->unload.allowGeneralFood; break;
     default: return 1;
     }
     *out = value ? 1 : 0;
@@ -167,6 +169,7 @@ int __cdecl SetBool(void* ud, int value, char* err, unsigned errSize)
     case B_UNLOAD: config->unload.enabled = flag; break;
     case B_UNLOAD_FOOD: config->unload.food = flag; break;
     case B_UNLOAD_GEAR: config->unload.gear = flag; break;
+    case B_UNLOAD_GENERAL_FOOD: config->unload.allowGeneralFood = flag; break;
     default:
         if (err && errSize > 0)
         {
@@ -382,8 +385,9 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
 
     api->section(api, "Outpost unloading");
     AddToggle(api, "Unload at outposts", "When this squad is inside one of your outposts, move items into your storage there. Houses you own in NPC towns are left alone.", B_UNLOAD, "1");
-    AddToggle(api, "Unload food and ingredients", "Raw meat, food, and crafting ingredients go into the matching storage. General storage is used when nothing matches.", B_UNLOAD_FOOD, "1");
-    AddToggle(api, "Unload weapons and armour", "Unequipped weapons and armour go into weapon and armour storage, or general storage when nothing matches.", B_UNLOAD_GEAR, "1");
+    AddToggle(api, "Unload food and ingredients", "Raw meat, food, and crafting ingredients go into a matching box, such as a meat barrel. They are not put in a camp chest while that box exists.", B_UNLOAD_FOOD, "1");
+    AddToggle(api, "Unload weapons and armour", "Unequipped weapons and armour go into a matching box, or into general storage when no box accepts them.", B_UNLOAD_GEAR, "1");
+    AddToggle(api, "Allow general storage fallback", "Off: food and ingredients stay on the animal unless a matching box accepts them. A full matching box is not a reason to use the camp chest. On: food with no matching box may use general storage. Weapons and armour still use general storage when no weapon or armour box accepts them.", B_UNLOAD_GENERAL_FOOD, "0");
 
     api->section(api, "Logging");
     AddToggle(api, "Debug logging", "Extra lines in RE_Kenshi_log.txt.", B_DEBUG, "0");

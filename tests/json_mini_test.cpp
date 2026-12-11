@@ -111,6 +111,8 @@ void TestShippedConfig()
     Expect(config.looting.minStockpileGrade == 2, "shipped grade");
     Expect(config.looting.minArmorResistance == 10.0, "shipped armour floor");
     Expect(config.unload.enabled && config.unload.food && config.unload.gear, "shipped unload on");
+    Expect(!config.unload.allowGeneralFood, "food does not fall back to general storage");
+    Expect(config.unload.allowGeneralGear, "gear may use general storage");
     Expect(config.looting.lootRadiusM == 30, "shipped loot radius");
     Expect(config.looting.checkIntervalMs == 1500, "shipped loot interval");
     Expect(config.looting.alwaysLootIds.empty(), "shipped whitelist empty");
@@ -187,6 +189,7 @@ void TestFeedingLootingConfig()
     Expect(loaded.combat.orderReissueMs == 2500, "save keeps combat defaults");
     Expect(loaded.looting.minArmorResistance == 10.0, "save keeps armour floor");
     Expect(loaded.unload.enabled && loaded.unload.food && loaded.unload.gear, "save keeps unload");
+    Expect(!loaded.unload.allowGeneralFood && loaded.unload.allowGeneralGear, "save keeps storage fallback");
     remove(path);
 
     const char* legacy =
@@ -309,7 +312,12 @@ void TestSquadRules()
     Expect(ksm::JudgeTransfer(25, 25, 0, 75, 25) == ksm::TRANSFER_CREATED, "a destination that gained more than the source lost created items");
     Expect(ksm::JudgeTransfer(25, 0, 0, 50, 25) == ksm::TRANSFER_CREATED, "two stacks appearing from one move created items");
     Expect(ksm::JudgeTransfer(25, 0, 25, 25, 25) == ksm::TRANSFER_CREATED, "a source that kept its stack while the destination gained one created items");
-    Expect(ksm::JudgeTransfer(25, 0, 0, 25, 0) == ksm::TRANSFER_CREATED, "a move of nothing is not trusted");
+    Expect(ksm::JudgeTransfer(25, 0, 0, 25, 0) == ksm::TRANSFER_UNCHANGED, "a move of nothing is not a new item");
+    Expect(ksm::JudgeTransfer(50, 0, 0, 50, 25) == ksm::TRANSFER_KEPT, "a repack that keeps the same total is not a new item");
+    Expect(ksm::ChooseStorage(true, true, true, false) == ksm::STORAGE_SPECIALIZED, "a matching box is used");
+    Expect(ksm::ChooseStorage(true, false, true, true) == ksm::STORAGE_NONE, "a full matching box is not replaced by general storage");
+    Expect(ksm::ChooseStorage(false, false, true, false) == ksm::STORAGE_NONE, "food does not fall back to general storage");
+    Expect(ksm::ChooseStorage(false, false, true, true) == ksm::STORAGE_GENERAL, "gear may use general storage when nothing matches");
 
     PluginConfig oldDebug;
     const char* error = 0;

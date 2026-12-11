@@ -168,10 +168,11 @@ inline bool KeepGearAfterTransfer(bool wantedEquip, bool equipped)
 }
 
 // What the two inventory counts say after one remove and one add.
-// KEPT: the source lost `moved` and the destination gained `moved`.
-// UNCHANGED: the destination did not gain any, so a limbo stack may be put
-// back once. CREATED: the total rose, or the destination gained more than
-// the source lost. That stack must not be added or returned again.
+// Counts are units of one item type, not stack objects.
+// CREATED only when the combined total rose. A merge into an existing stack,
+// or another mod repacking stacks in the same call, is not creation when the
+// total stays the same. UNCHANGED means the destination did not gain units,
+// so a stack still in hand may be put back once.
 enum TransferBalance
 {
     TRANSFER_KEPT = 0,
@@ -181,31 +182,50 @@ enum TransferBalance
 
 inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourceAfter, int destAfter, int moved)
 {
-    if (moved < 1)
-    {
-        return TRANSFER_CREATED;
-    }
-    int sourceLoss = sourceBefore - sourceAfter;
-    int destGain = destAfter - destBefore;
     int before = sourceBefore + destBefore;
     int after = sourceAfter + destAfter;
-    if (after > before || destGain > sourceLoss)
+    if (after > before)
     {
         return TRANSFER_CREATED;
     }
-    if (sourceLoss == moved && destGain == moved && after == before)
+    if (moved < 1)
+    {
+        return TRANSFER_UNCHANGED;
+    }
+    int destGain = destAfter - destBefore;
+    if (destGain > 0)
     {
         return TRANSFER_KEPT;
     }
-    if (destGain == 0 && sourceLoss == moved && after == before - moved)
+    return TRANSFER_UNCHANGED;
+}
+
+// SPECIALIZED when a matching box can take the item.
+// NONE when a matching box exists but has no free space: general storage is
+// not a substitute for a full meat barrel. GENERAL only when nothing
+// specialized accepts the item type and the fallback is allowed.
+enum StorageChoice
+{
+    STORAGE_NONE = 0,
+    STORAGE_SPECIALIZED = 1,
+    STORAGE_GENERAL = 2
+};
+
+inline StorageChoice ChooseStorage(bool specializedAccepts, bool specializedHasRoom, bool generalHasRoom, bool allowGeneral)
+{
+    if (specializedAccepts)
     {
-        return TRANSFER_UNCHANGED;
+        if (specializedHasRoom)
+        {
+            return STORAGE_SPECIALIZED;
+        }
+        return STORAGE_NONE;
     }
-    if (destGain == 0 && sourceLoss == 0 && after == before)
+    if (allowGeneral && generalHasRoom)
     {
-        return TRANSFER_UNCHANGED;
+        return STORAGE_GENERAL;
     }
-    return TRANSFER_CREATED;
+    return STORAGE_NONE;
 }
 
 }
