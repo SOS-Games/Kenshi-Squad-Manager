@@ -1,6 +1,7 @@
 #include "config.h"
 #include "grade.h"
 #include "json_mini.h"
+#include "squad_rules.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -218,6 +219,45 @@ void TestGradeBands()
     Expect(strcmp(ksm::GradeName(5), "Masterwork") == 0, "masterwork name");
 }
 
+void TestSquadRules()
+{
+    Expect(ksm::NeedsCookedFood(186.0f, 0, 220, 2), "hunger 186 with no food needs some");
+    Expect(!ksm::NeedsCookedFood(220.0f, 0, 220, 2), "hunger at the threshold is not fed");
+    Expect(!ksm::NeedsCookedFood(186.0f, 2, 220, 2), "enough food is not restocked");
+    Expect(!ksm::NeedsCookedFood(300.0f, 0, 220, 2), "missing hunger is treated as full");
+    Expect(ksm::NeedsCookedFood(219.0f, 1, 220, 2), "one short of the target still needs food");
+
+    Expect(ksm::DonorFoodReserve(false, true, 250.0f, 220, 1, 2) == 1, "a full human keeps the reserve");
+    Expect(ksm::DonorFoodReserve(false, true, 180.0f, 220, 1, 2) == 2, "a hungry human keeps the target");
+    Expect(ksm::DonorFoodReserve(true, true, 250.0f, 220, 1, 2) == 0, "a full pack animal keeps nothing");
+    Expect(ksm::DonorFoodReserve(true, true, 180.0f, 220, 1, 2) == 2, "a hungry pack animal keeps the target");
+    Expect(ksm::DonorFoodReserve(false, false, 100.0f, 220, 1, 2) == 1, "a human who does not eat still keeps the reserve");
+
+    Expect(ksm::SpareFoodStacks(5, 0, 0) == 5, "pack food the animal cannot eat is all spare");
+    Expect(ksm::SpareFoodStacks(2, 2, 1) == 1, "a human reserve locks one shared piece");
+    Expect(ksm::SpareFoodStacks(2, 2, 2) == 0, "a hungry donor's target is not spare");
+    Expect(ksm::SpareFoodStacks(3, 0, 1) == 3, "reserve does not lock food the donor cannot eat");
+
+    Expect(ksm::WeaponSlotToReplace(50, 1, -1, -1, -1, -1) == 0, "empty hands stay empty");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 10, 2, -1, -1) == 0, "a different weapon type is not taken");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 10, 1, -1, -1) == 1, "a higher primary of the same type replaces it");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 50, 1, -1, -1) == 0, "an equal level is not an upgrade");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 40, 1, 10, 1) == 2, "both worse replaces the lower secondary");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 10, 1, 40, 1) == 1, "both worse replaces the lower primary");
+    Expect(ksm::WeaponSlotToReplace(50, 1, 10, 2, 10, 1) == 2, "only the matching secondary is replaced");
+    Expect(ksm::WeaponSlotToReplace(-1, 1, 10, 1, -1, -1) == 0, "a missing candidate level is not an upgrade");
+
+    Expect(ksm::ArmorIsUpgrade(-1.0f, 10.0f), "an empty armour slot takes a positive score");
+    Expect(!ksm::ArmorIsUpgrade(10.0f, 10.0f), "an equal armour score is not an upgrade");
+    Expect(ksm::ArmorIsUpgrade(10.0f, 11.0f), "a higher armour score is an upgrade");
+    Expect(!ksm::ArmorIsUpgrade(10.0f, 0.0f), "a zero armour score fills nothing");
+    Expect(!ksm::ArmorIsUpgrade(-1.0f, 0.0f), "a zero score does not fill an empty slot");
+
+    Expect(!ksm::KeepGearAfterTransfer(true, false), "a failed equip is not kept");
+    Expect(ksm::KeepGearAfterTransfer(true, true), "a worn piece is kept");
+    Expect(ksm::KeepGearAfterTransfer(false, false), "a plain transfer does not need to equip");
+}
+
 void TestGradeSettingUpdates()
 {
     PluginConfig high;
@@ -242,6 +282,7 @@ int main()
     TestFeedingLootingConfig();
     TestGradeBands();
     TestGradeSettingUpdates();
+    TestSquadRules();
     if (g_failures == 0)
     {
         printf("json_mini_test passed\n");

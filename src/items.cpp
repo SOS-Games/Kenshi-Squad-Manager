@@ -6,6 +6,7 @@
 #include "grade.h"
 #include "log.h"
 #include "offsets.h"
+#include "squad_rules.h"
 
 #include <kenshi/Character.h>
 #include <kenshi/Enums.h>
@@ -64,17 +65,75 @@ bool ManagedArmorSlot(int slot)
     return false;
 }
 
-void VisitInventory(Inventory* inv, ItemFn fn, void* user, int depth)
+struct WalkState
 {
-    if (!inv || !fn || depth > 2)
+    ItemFn fn;
+    void* user;
+    void* seenItem[kMaxSeen];
+    int seenItems;
+    Inventory* seenInv[16];
+    int seenInvs;
+};
+
+bool MarkInv(WalkState* st, Inventory* inv)
+{
+    if (!st || !inv)
+    {
+        return false;
+    }
+    for (int i = 0; i < st->seenInvs; ++i)
+    {
+        if (st->seenInv[i] == inv)
+        {
+            return false;
+        }
+    }
+    if (st->seenInvs < 16)
+    {
+        st->seenInv[st->seenInvs] = inv;
+        st->seenInvs += 1;
+    }
+    return true;
+}
+
+// Item::getInventory is the null stub at 0xD2240. ContainerItem overrides it.
+// If that virtual still returns null, the inventory pointer is the field at 0x290.
+Inventory* OpenContainer(ContainerItem* box)
+{
+    if (!box)
+    {
+        return 0;
+    }
+    Inventory* inner = box->getInventory();
+    if (!inner)
+    {
+        inner = static_cast<Inventory*>(ReadPtr(box, kContainerInventory));
+    }
+    return inner;
+}
+
+Inventory* ContainerInventory(Item* item)
+{
+    if (!item || item->getClassType() != CONTAINER)
+    {
+        return 0;
+    }
+    return OpenContainer(static_cast<ContainerItem*>(item));
+}
+
+void VisitInventory(Inventory* inv, WalkState* st, int depth)
+{
+    if (!inv || !st || !st->fn || depth > 2)
+    {
+        return;
+    }
+    if (!MarkInv(st, inv))
     {
         return;
     }
 
     lektor<InventorySection*>& sections = inv->getAllSections();
     LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
-    void* seen[kMaxSeen];
-    int seenCount = 0;
 
     for (unsigned int s = 0; s < view.count; ++s)
     {
@@ -94,24 +153,22 @@ void VisitInventory(Inventory* inv, ItemFn fn, void* user, int depth)
             for (int x = 0; x < width; ++x)
             {
                 Item* item = section->getItemAt(x, y);
-                if (!item || Seen(seen, seenCount, item))
+                if (!item || Seen(st->seenItem, st->seenItems, item))
                 {
                     continue;
                 }
-                if (seenCount < kMaxSeen)
+                if (st->seenItems < kMaxSeen)
                 {
-                    seen[seenCount] = item;
-                    seenCount += 1;
+                    st->seenItem[st->seenItems] = item;
+                    st->seenItems += 1;
                 }
-                fn(item, inv, user);
-                // Virtual: Item::_NV_getClassType does not see a ContainerItem override.
-                if (depth < 2 && item->getClassType() == CONTAINER)
+                st->fn(item, inv, st->user);
+                if (depth < 2)
                 {
-                    ContainerItem* box = static_cast<ContainerItem*>(item);
-                    Inventory* inner = box->_NV_getInventory();
+                    Inventory* inner = ContainerInventory(item);
                     if (inner && inner != inv)
                     {
-                        VisitInventory(inner, fn, user, depth + 1);
+                        VisitInventory(inner, st, depth + 1);
                     }
                 }
             }
@@ -184,6 +241,83 @@ void CountFoodVisit(Item* item, Inventory*, void* user)
     count->total += quantity;
 }
 
+struct FoodWalk
+{
+    Character* eater;
+    Character* owner;
+    int keep;
+    int edible;
+    int both;
+    int raw;
+    int rejected;
+    int reservedPieces;
+    Item* first;
+    Inventory* firstHolder;
+};
+
+int StackQuantity(Item* item)
+{
+    int quantity = ReadI32(item, kItemQuantity);
+    if (quantity < 1)
+    {
+        quantity = 1;
+    }
+    return quantity;
+}
+
+void FoodWalkVisit(Item* item, Inventory* holder, void* user)
+{
+    FoodWalk* walk = static_cast<FoodWalk*>(user);
+    if (!walk || !item)
+    {
+        return;
+    }
+    int function = ReadI32(item, kItemFunction);
+    if (function == (int)ITEM_FOOD_RESTRICTED && !item->isGoodFood())
+    {
+        walk->raw += 1;
+        return;
+    }
+    bool eaterOk = IsCookedFood(item, walk->eater);
+    bool ownerOk = walk->owner && IsCookedFood(item, walk->owner);
+    if (!eaterOk)
+    {
+        bool looksCooked = item->isGoodFood() || function == (int)ITEM_FOOD;
+        if (!looksCooked)
+        {
+            GameData* data = item->getGameData();
+            looksCooked = data && Item::isFood(data);
+        }
+        if (looksCooked)
+        {
+            walk->rejected += 1;
+        }
+        return;
+    }
+    int quantity = StackQuantity(item);
+    walk->edible += quantity;
+    if (ownerOk)
+    {
+        walk->both += quantity;
+    }
+    int lockLeft = walk->keep - walk->reservedPieces;
+    if (lockLeft < 0)
+    {
+        lockLeft = 0;
+    }
+    int lockedHere = 0;
+    if (ownerOk && lockLeft > 0)
+    {
+        lockedHere = quantity < lockLeft ? quantity : lockLeft;
+        walk->reservedPieces += lockedHere;
+    }
+    if (quantity > lockedHere && !walk->first)
+    {
+        walk->first = item;
+        walk->firstHolder = holder;
+    }
+}
+
 }
 
 void VisitCharacterItems(Character* who, ItemFn fn, void* user)
@@ -192,8 +326,12 @@ void VisitCharacterItems(Character* who, ItemFn fn, void* user)
     {
         return;
     }
-    Inventory* inv = who->_NV_getInventory();
-    VisitInventory(inv, fn, user, 0);
+    WalkState st;
+    memset(&st, 0, sizeof(st));
+    st.fn = fn;
+    st.user = user;
+    VisitInventory(who->getInventory(), &st, 0);
+    VisitInventory(OpenContainer(who->hasABackpackOn()), &st, 0);
 }
 
 bool SectionHasGrid(Inventory* inv, int minCells)
@@ -227,17 +365,12 @@ Inventory* BackpackInventory(Character* who)
     {
         return 0;
     }
-    ContainerItem* pack = who->hasABackpackOn();
-    if (!pack)
-    {
-        return 0;
-    }
-    return pack->_NV_getInventory();
+    return OpenContainer(who->hasABackpackOn());
 }
 
 bool InventoryRoom(Inventory* inv, GameData* data)
 {
-    return inv && data && inv->_NV_hasRoomForItem(data);
+    return inv && data && inv->hasRoomForItem(data);
 }
 
 InventorySection* SectionHolding(Inventory* inv, Item* item)
@@ -262,7 +395,7 @@ InventorySection* SectionHolding(Inventory* inv, Item* item)
 bool AddToBackpack(Character* to, Item* moving)
 {
     Inventory* pack = BackpackInventory(to);
-    GameData* data = moving ? moving->_NV_getGameData() : 0;
+    GameData* data = moving ? moving->getGameData() : 0;
     if (!InventoryRoom(pack, data))
     {
         return false;
@@ -272,11 +405,11 @@ bool AddToBackpack(Character* to, Item* moving)
     {
         quantity = 1;
     }
-    if (pack->_NV_tryAddItem(moving, quantity))
+    if (pack->tryAddItem(moving, quantity))
     {
         return true;
     }
-    return pack->_NV_addItem(moving, quantity, false, false);
+    return pack->addItem(moving, quantity, false, false);
 }
 
 bool IsPackAnimal(Character* who)
@@ -292,7 +425,7 @@ bool IsPackAnimal(Character* who)
     {
         return true;
     }
-    Inventory* inv = who->_NV_getInventory();
+    Inventory* inv = who->getInventory();
     if (!inv)
     {
         return false;
@@ -326,7 +459,7 @@ bool HasRoomFor(Character* who, Item* item)
     {
         return false;
     }
-    GameData* data = item->_NV_getGameData();
+    GameData* data = item->getGameData();
     if (!data)
     {
         return false;
@@ -335,11 +468,11 @@ bool HasRoomFor(Character* who, Item* item)
     {
         return true;
     }
-    if (who->_NV_hasRoomForItem(data))
+    if (who->hasRoomForItem(data))
     {
         return true;
     }
-    return InventoryRoom(who->_NV_getInventory(), data);
+    return InventoryRoom(who->getInventory(), data);
 }
 
 bool IsCookedFood(Item* item, Character* who)
@@ -348,15 +481,32 @@ bool IsCookedFood(Item* item, Character* who)
     {
         return false;
     }
-    if (ReadI32(item, kItemFunction) != (int)ITEM_FOOD)
+    int function = ReadI32(item, kItemFunction);
+    // isGoodFood() is Item's default body and stays false. itemFunction is the
+    // field the headers document. Item::isFood is the game's data check, used
+    // when the field does not say ITEM_FOOD. Raw meat stays ITEM_FOOD_RESTRICTED.
+    if (function == (int)ITEM_FOOD_RESTRICTED && !item->isGoodFood())
     {
         return false;
     }
-    if (ReadFloat(item, kItemCharges) <= 0.0f)
+    bool cooked = item->isGoodFood() || function == (int)ITEM_FOOD;
+    if (!cooked)
+    {
+        GameData* data = item->getGameData();
+        if (data && Item::isFood(data))
+        {
+            cooked = true;
+        }
+    }
+    if (!cooked)
     {
         return false;
     }
-    RaceData* race = who->_NV_getRace();
+    if (ReadFloat(item, kItemCharges) <= 0.0f && !item->isGoodFood())
+    {
+        return false;
+    }
+    RaceData* race = who->getRace();
     if (!race)
     {
         return false;
@@ -371,6 +521,97 @@ int CountCookedFood(Character* who)
     count.total = 0;
     VisitCharacterItems(who, &CountFoodVisit, &count);
     return count.total;
+}
+
+namespace
+{
+
+Item* GameCookedFood(Character* owner, Character* eater, Inventory** holderOut)
+{
+    if (holderOut)
+    {
+        *holderOut = 0;
+    }
+    if (!owner || !eater)
+    {
+        return 0;
+    }
+    Inventory* lists[2];
+    lists[0] = owner->getInventory();
+    lists[1] = BackpackInventory(owner);
+    for (int i = 0; i < 2; ++i)
+    {
+        Inventory* inv = lists[i];
+        if (!inv || (i == 1 && inv == lists[0]))
+        {
+            continue;
+        }
+        Item* item = inv->_getBestFoodItem(ITEM_FOOD, eater);
+        if (!item)
+        {
+            continue;
+        }
+        if (ReadI32(item, kItemFunction) == (int)ITEM_FOOD_RESTRICTED && !item->isGoodFood())
+        {
+            continue;
+        }
+        if (holderOut)
+        {
+            *holderOut = inv;
+        }
+        return item;
+    }
+    return 0;
+}
+
+}
+
+void PickSpareCooked(Character* owner, Character* eater, int keep, CookedPick* out)
+{
+    if (!out)
+    {
+        return;
+    }
+    out->item = 0;
+    out->holder = 0;
+    out->spare = 0;
+    out->raw = 0;
+    out->rejected = 0;
+    out->usedGameList = false;
+    if (!owner || !eater || !owner->isValid() || !eater->isValid())
+    {
+        return;
+    }
+    if (keep < 0)
+    {
+        keep = 0;
+    }
+    FoodWalk walk;
+    memset(&walk, 0, sizeof(walk));
+    walk.eater = eater;
+    walk.owner = owner;
+    walk.keep = keep;
+    VisitCharacterItems(owner, &FoodWalkVisit, &walk);
+    if (!walk.first && walk.edible == 0)
+    {
+        Inventory* holder = 0;
+        Item* found = GameCookedFood(owner, eater, &holder);
+        if (found && (keep == 0 || !IsCookedFood(found, owner)))
+        {
+            walk.first = found;
+            walk.firstHolder = holder;
+            walk.edible = 1;
+            out->usedGameList = true;
+        }
+    }
+    out->spare = SpareFoodStacks(walk.edible, walk.both, keep);
+    out->raw = walk.raw;
+    out->rejected = walk.rejected;
+    if (out->spare > 0)
+    {
+        out->item = walk.first;
+        out->holder = walk.firstHolder;
+    }
 }
 
 int GearLevel(Item* item)
@@ -469,7 +710,7 @@ bool CanWearArmor(Character* who, Item* item)
     {
         return false;
     }
-    RaceData* race = who->_NV_getRace();
+    RaceData* race = who->getRace();
     if (!race)
     {
         return false;
@@ -486,13 +727,13 @@ bool CanWearArmor(Character* who, Item* item)
     {
         return false;
     }
-    GameData* data = item->_NV_getGameData();
+    GameData* data = item->getGameData();
     RaceLimiter* limits = RaceLimiter::getSingleton();
     if (limits && data && !limits->_NV_canEquip(data, race, false))
     {
         return false;
     }
-    Inventory* inv = who->_NV_getInventory();
+    Inventory* inv = who->getInventory();
     if (!inv)
     {
         return false;
@@ -509,41 +750,179 @@ bool CanWearArmor(Character* who, Item* item)
     return true;
 }
 
-bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
+namespace
 {
-    if (!who || !candidate || !who->isValid() || who->isAnimal())
+
+int ChooseWeaponSlot(Character* who, Weapon* next, Weapon** outOld)
+{
+    if (outOld)
     {
-        return false;
+        *outOld = 0;
     }
-    Weapon* next = candidate->isWeapon();
-    if (!next)
+    if (!who || !next || !who->isValid() || who->isAnimal())
     {
-        return false;
+        return 0;
     }
     WeaponCategory category = next->getCategory();
     if (category == SKILL_UNARMED || category == ATTACK_NULL || category >= NUM_SKILL_TYPES)
     {
-        return false;
+        return 0;
     }
     int level = ReadI32(next, kGearLevel0100);
-    Inventory* inv = who->_NV_getInventory();
+    Inventory* inv = who->getInventory();
     Weapon* primary = inv ? inv->getPrimaryWeapon() : 0;
     Weapon* secondary = inv ? inv->getSecondaryWeapon() : 0;
     if (!primary)
     {
         primary = who->getCurrentWeapon();
     }
+    if (secondary == primary)
+    {
+        secondary = 0;
+    }
+    int primaryLevel = -1;
+    int primaryCategory = -1;
+    int secondaryLevel = -1;
+    int secondaryCategory = -1;
+    if (primary && primary != next)
+    {
+        primaryCategory = (int)primary->getCategory();
+        primaryLevel = ReadI32(primary, kGearLevel0100);
+    }
+    if (secondary && secondary != next)
+    {
+        secondaryCategory = (int)secondary->getCategory();
+        secondaryLevel = ReadI32(secondary, kGearLevel0100);
+    }
+    int slot = WeaponSlotToReplace(level, (int)category, primaryLevel, primaryCategory, secondaryLevel, secondaryCategory);
+    if (outOld)
+    {
+        if (slot == 1)
+        {
+            *outOld = primary;
+        }
+        else if (slot == 2)
+        {
+            *outOld = secondary;
+        }
+    }
+    return slot;
+}
 
-    bool better = false;
-    if (primary && primary != next && primary->getCategory() == category && level > ReadI32(primary, kGearLevel0100))
+Item* WornArmorPiece(InventorySection* section, int slot)
+{
+    if (!section || slot < 0)
     {
-        better = true;
+        return 0;
     }
-    if (secondary && secondary != primary && secondary != next && secondary->getCategory() == category && level > ReadI32(secondary, kGearLevel0100))
+    int width = ReadI32(section, kSectionWidth);
+    int height = ReadI32(section, kSectionHeight);
+    if (width <= 0 || height <= 0 || width > 64 || height > 64)
     {
-        better = true;
+        return 0;
     }
-    return better;
+    bool equippedSection = ReadU8(section, kSectionEquip) != 0;
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            Item* owned = section->getItemAt(x, y);
+            if (!owned || ArmorSlot(owned) != slot)
+            {
+                continue;
+            }
+            if (ReadU8(owned, kItemEquipped) != 0 || equippedSection)
+            {
+                return owned;
+            }
+        }
+    }
+    return 0;
+}
+
+bool TakeOff(Character* who, Item* item)
+{
+    if (!who || !item)
+    {
+        return false;
+    }
+    Inventory* inv = who->getInventory();
+    InventorySection* section = SectionHolding(inv, item);
+    if (!section || section->name.empty())
+    {
+        return false;
+    }
+    who->unequipItem(section->name, item);
+    return true;
+}
+
+}
+
+bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
+{
+    if (!who || !candidate)
+    {
+        return false;
+    }
+    return ChooseWeaponSlot(who, candidate->isWeapon(), 0) != 0;
+}
+
+bool ItemIsWorn(Character* who, Item* item)
+{
+    if (!who || !item)
+    {
+        return false;
+    }
+    if (ReadU8(item, kItemEquipped) != 0)
+    {
+        return true;
+    }
+    Inventory* inv = who->getInventory();
+    if (!inv)
+    {
+        return false;
+    }
+    Weapon* weapon = item->isWeapon();
+    if (weapon)
+    {
+        if (inv->getPrimaryWeapon() == weapon || inv->getSecondaryWeapon() == weapon)
+        {
+            return true;
+        }
+        if (who->getCurrentWeapon() == weapon)
+        {
+            return true;
+        }
+    }
+    int slot = ArmorSlot(item);
+    if (slot >= 0)
+    {
+        InventorySection* section = inv->getSectionOfType((AttachSlot)slot);
+        if (section && ReadU8(section, kSectionEquip) != 0 && section->hasItem(item))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+Inventory* InventoryHolding(Character* who, Item* item)
+{
+    if (!who || !item)
+    {
+        return 0;
+    }
+    Inventory* inv = who->getInventory();
+    if (SectionHolding(inv, item) || (inv && inv->hasItem(item)))
+    {
+        return inv;
+    }
+    Inventory* pack = BackpackInventory(who);
+    if (pack && pack != inv && (SectionHolding(pack, item) || pack->hasItem(item)))
+    {
+        return pack;
+    }
+    return 0;
 }
 
 Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, int howMany)
@@ -565,17 +944,11 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
         }
         // Worn gear stays in the equipped section until the character is told
         // to take it off. removeItem on its own leaves that piece behind.
-        if (from && ReadU8(item, kItemEquipped) != 0)
+        if (from && (ReadU8(item, kItemEquipped) != 0 || ItemIsWorn(from, item)))
         {
-            InventorySection* section = SectionHolding(holder, item);
-            if (section && !section->name.empty())
-            {
-                // Virtual. Humans override unequip; Character::_NV_unequipItem
-                // does not take a bandit's worn piece off.
-                from->unequipItem(section->name, item);
-            }
+            TakeOff(from, item);
         }
-        moving = holder->_NV_removeItemDontDestroy_returnsItem(item, howMany, true);
+        moving = holder->removeItemDontDestroy_returnsItem(item, howMany, true);
         if (!moving)
         {
             return 0;
@@ -585,11 +958,11 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
     {
         return moving;
     }
-    if (!to->_NV_giveItem(moving, false, false))
+    if (!to->giveItem(moving, false, false))
     {
         if (!AddToBackpack(to, moving))
         {
-            if (!from || !from->isValid() || !from->_NV_giveItem(moving, true, false))
+            if (!from || !from->isValid() || !from->giveItem(moving, true, false))
             {
                 Logf(LOG_ERROR, "An item left its holder and could not be given to the squad or returned.");
             }
@@ -599,18 +972,71 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
     return moving;
 }
 
-bool EquipOwnedItem(Character* who, Item* item)
+bool EquipOwnedItem(Character* who, Item* item, Item** displaced)
 {
-    if (!who || !item || !who->isValid())
+    if (displaced)
+    {
+        *displaced = 0;
+    }
+    if (!who || !item || !who->isValid() || who->isAnimal())
     {
         return false;
     }
-    Inventory* inv = who->_NV_getInventory();
+    Inventory* inv = who->getInventory();
     if (!inv)
     {
         return false;
     }
-    return inv->equipItem(item);
+
+    Item* old = 0;
+    Weapon* next = item->isWeapon();
+    if (next)
+    {
+        Weapon* oldWeapon = 0;
+        if (ChooseWeaponSlot(who, next, &oldWeapon) == 0)
+        {
+            return false;
+        }
+        old = oldWeapon;
+    }
+    else if (IsArmorItem(item))
+    {
+        int slot = ArmorSlot(item);
+        InventorySection* section = slot >= 0 ? inv->getSectionOfType((AttachSlot)slot) : 0;
+        old = WornArmorPiece(section, slot);
+        float worn = old ? ArmorScore(old) : -1.0f;
+        if (!ArmorIsUpgrade(worn, ArmorScore(item)))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    if (old && old != item)
+    {
+        TakeOff(who, old);
+        if (ItemIsWorn(who, old))
+        {
+            return false;
+        }
+    }
+    if (!inv->equipItem(item) || !ItemIsWorn(who, item))
+    {
+        TakeOff(who, item);
+        if (old && old != item)
+        {
+            inv->equipItem(old);
+        }
+        return false;
+    }
+    if (displaced && old && old != item && !ItemIsWorn(who, old))
+    {
+        *displaced = old;
+    }
+    return true;
 }
 
 int GatherNearbyBodies(const Vec3& position, float radiusMetres, Character** out, int maxOut)

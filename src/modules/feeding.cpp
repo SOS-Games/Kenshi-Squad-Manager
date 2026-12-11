@@ -8,6 +8,7 @@
 #include "log.h"
 #include "offsets.h"
 #include "squad.h"
+#include "squad_rules.h"
 
 #include <kenshi/Character.h>
 #include <kenshi/Inventory.h>
@@ -19,32 +20,6 @@ namespace
 {
 
 static const int kMaxMoves = 4;
-static const int kMaxStacks = 24;
-
-struct FoodStack
-{
-    Item* item;
-    Inventory* holder;
-};
-
-struct FoodScan
-{
-    Character* who;
-    FoodStack stacks[kMaxStacks];
-    int count;
-};
-
-void CollectFood(Item* item, Inventory* holder, void* user)
-{
-    FoodScan* scan = static_cast<FoodScan*>(user);
-    if (!scan || scan->count >= kMaxStacks || !ksm::IsCookedFood(item, scan->who))
-    {
-        return;
-    }
-    scan->stacks[scan->count].item = item;
-    scan->stacks[scan->count].holder = holder;
-    scan->count += 1;
-}
 
 float HungerOf(Character* who)
 {
@@ -75,7 +50,7 @@ bool EatsFood(const SquadMember& member)
     {
         return false;
     }
-    RaceData* race = member.character->_NV_getRace();
+    RaceData* race = member.character->getRace();
     if (!race || ksm::ReadU8(race, ksm::kRaceRobot) != 0 || ksm::ReadFloat(race, ksm::kRaceHungerRate) <= 0.0f)
     {
         return false;
@@ -97,18 +72,20 @@ bool CanDonate(const SquadMember& member, const FeedingSettings& settings)
     return settings.pullFromSquad;
 }
 
-int DonorKeep(const SquadMember& member, float hunger, const FeedingSettings& settings)
+void LogDonorMiss(float hunger, const ksm::CookedPick& pick)
 {
-    int keep = 0;
-    if (!member.animal)
+    if (pick.rejected > 0)
     {
-        keep = settings.humanDonorReserve;
+        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. Cooked food is there, but this race cannot eat it.", hunger);
     }
-    if (EatsFood(member) && hunger < (float)settings.hungerThreshold && settings.targetFoodCount > keep)
+    else if (pick.raw > 0)
     {
-        keep = settings.targetFoodCount;
+        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. The food found is raw, not cooked.", hunger);
     }
-    return keep;
+    else
+    {
+        ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped a donor for hunger %.0f. No cooked food in that inventory or backpack.", hunger);
+    }
 }
 
 }
@@ -149,14 +126,22 @@ void FeedingModule::tick(const TickContext& ctx)
     {
         hunger[i] = 300.0f;
         food[i] = -1;
+        if (squad.members[i].character && !squad.members[i].dead && squad.members[i].character->isValid())
+        {
+            hunger[i] = HungerOf(squad.members[i].character);
+        }
         if (!EatsFood(squad.members[i]))
         {
+            if (hunger[i] < (float)settings.hungerThreshold)
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped hunger %.0f because this member does not eat.", hunger[i]);
+            }
             continue;
         }
-        hunger[i] = HungerOf(squad.members[i].character);
         food[i] = ksm::CountCookedFood(squad.members[i].character);
-        if (hunger[i] < (float)settings.hungerThreshold && food[i] < settings.targetFoodCount)
+        if (ksm::NeedsCookedFood(hunger[i], food[i], settings.hungerThreshold, settings.targetFoodCount))
         {
+            ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f with %d cooked food (wants %d).", hunger[i], food[i], settings.targetFoodCount);
             order[orderCount] = i;
             orderCount += 1;
         }
@@ -180,11 +165,24 @@ void FeedingModule::tick(const TickContext& ctx)
         Character* who = squad.members[hungry].character;
         int skipped[kMaxSquadMembers];
         int skippedCount = 0;
-        while (food[hungry] < settings.targetFoodCount && moves < kMaxMoves)
+        while (ksm::NeedsCookedFood(hunger[hungry], food[hungry], settings.hungerThreshold, settings.targetFoodCount) && moves < kMaxMoves)
         {
             int donor = -1;
-            int donorFood = 0;
-            int donorKeep = 0;
+            ksm::CookedPick best;
+            best.item = 0;
+            best.holder = 0;
+            best.spare = 0;
+            best.raw = 0;
+            best.rejected = 0;
+            best.usedGameList = false;
+            ksm::CookedPick miss;
+            miss.item = 0;
+            miss.holder = 0;
+            miss.spare = 0;
+            miss.raw = 0;
+            miss.rejected = 0;
+            miss.usedGameList = false;
+            bool sawDonor = false;
             for (int i = 0; i < squad.memberCount; ++i)
             {
                 bool alreadySkipped = false;
@@ -200,37 +198,51 @@ void FeedingModule::tick(const TickContext& ctx)
                 {
                     continue;
                 }
-                if (food[i] < 0)
+                sawDonor = true;
+                int keep = ksm::DonorFoodReserve(
+                    squad.members[i].animal,
+                    EatsFood(squad.members[i]),
+                    hunger[i],
+                    settings.hungerThreshold,
+                    settings.humanDonorReserve,
+                    settings.targetFoodCount);
+                ksm::CookedPick pick;
+                ksm::PickSpareCooked(squad.members[i].character, who, keep, &pick);
+                if (pick.raw > miss.raw)
                 {
-                    food[i] = ksm::CountCookedFood(squad.members[i].character);
+                    miss.raw = pick.raw;
                 }
-                int keep = DonorKeep(squad.members[i], EatsFood(squad.members[i]) ? hunger[i] : 300.0f, settings);
-                if (food[i] > keep && (donor < 0 || food[i] > donorFood))
+                if (pick.rejected > miss.rejected)
+                {
+                    miss.rejected = pick.rejected;
+                }
+                if (pick.spare > best.spare && pick.item)
                 {
                     donor = i;
-                    donorFood = food[i];
-                    donorKeep = keep;
+                    best = pick;
                 }
             }
-            if (donor < 0)
+            if (donor < 0 || !best.item)
             {
+                if (sawDonor)
+                {
+                    LogDonorMiss(hunger[hungry], miss);
+                }
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f, no spare cooked food on the squad or pack animals.", hunger[hungry]);
                 break;
             }
-            if (food[donor] <= donorKeep)
+            if (best.usedGameList)
             {
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: inventory walk missed cooked food for hunger %.0f; using the game food list.", hunger[hungry]);
+            }
+            if (!ksm::HasRoomFor(who, best.item))
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f has no room for cooked food.", hunger[hungry]);
                 break;
             }
-            if (food[donor] == 0)
+            if (!ksm::MoveItem(squad.members[donor].character, best.holder, best.item, who, 1))
             {
-                break;
-            }
-
-            FoodScan scan;
-            scan.who = who;
-            scan.count = 0;
-            ksm::VisitCharacterItems(squad.members[donor].character, &CollectFood, &scan);
-            if (scan.count <= 0)
-            {
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: could not move cooked food to hunger %.0f.", hunger[hungry]);
                 if (skippedCount < kMaxSquadMembers)
                 {
                     skipped[skippedCount] = donor;
@@ -238,24 +250,9 @@ void FeedingModule::tick(const TickContext& ctx)
                 }
                 continue;
             }
-            Item* taken = scan.stacks[0].item;
-            Inventory* holder = scan.stacks[0].holder;
-            if (!ksm::HasRoomFor(who, taken))
-            {
-                ksm::Logf(ksm::LOG_DEBUG, "A hungry squad member has no room for cooked food.");
-                break;
-            }
-            if (!ksm::MoveItem(squad.members[donor].character, holder, taken, who, 1))
-            {
-                break;
-            }
             food[hungry] += 1;
-            if (food[donor] > 0)
-            {
-                food[donor] -= 1;
-            }
             moves += 1;
-            ksm::Logf(ksm::LOG_DEBUG, "Moved cooked food to a squad member (hunger %.0f, now %d).", hunger[hungry], food[hungry]);
+            ksm::Logf(ksm::LOG_DEBUG, "Feeding: moved cooked food to hunger %.0f (now %d).", hunger[hungry], food[hungry]);
         }
     }
 }

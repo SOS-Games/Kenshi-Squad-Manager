@@ -39,6 +39,11 @@ static const size_t kItemEquipped = 0x129; // bool isEquipped
 static const size_t kItemQuantity = 0x12C; // int quantity
 static const size_t kItemInInventory = 0xD8; // bool isInInventory
 
+// Include/kenshi/Item.h ContainerItem. Item::getInventory is a null stub;
+// the container's own inventory pointer lives here (Item 0x1E8 + RaceLimiter
+// 0x48, then the fields through the races set, landing at 0x290).
+static const size_t kContainerInventory = 0x290;
+
 // Include/kenshi/RaceData.h
 static const size_t kRaceHungerRate = 0x70; // float hungerRate
 static const size_t kRaceRobot = 0x7C;      // bool robot
