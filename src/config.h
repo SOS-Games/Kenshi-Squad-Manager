@@ -46,9 +46,11 @@ struct FeedingSettings
     int checkIntervalMs;
 };
 
-// minStockpileGrade uses Kenshi's level bands:
-// 0 Prototype (0), 1 Shoddy (20), 2 Standard (40), 3 High (60),
-// 4 Specialist (80), 5 Masterwork (95).
+// minStockpileGrade is an index into Kenshi's level_0_100 bands:
+// 0 Prototype (0-15), 1 Shoddy (16-35), 2 Standard (36-50),
+// 3 High (51-65), 4 Specialist (66-80), 5 Masterwork (81+).
+// Weapons and armour use the same bands. A chosen grade also keeps every
+// grade above it.
 struct LootingSettings
 {
     bool enabled;

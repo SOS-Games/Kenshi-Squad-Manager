@@ -138,7 +138,7 @@ void ReadMember(Character* character, SquadSnapshot* squad)
     member->bloodFraction = 1.0f;
     member->canTakeOrders = true;
 
-    member->animal = character->_NV_isAnimal() != 0;
+    member->animal = character->isAnimal() != 0;
     member->dead = character->isDead();
     member->downed = character->isDown();
     member->unconscious = character->_NV_isUnconcious();

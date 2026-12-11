@@ -2,27 +2,20 @@
 
 #include "ModConfigMenu.h"
 
-#include "catalog.h"
 #include "config.h"
 #include "log.h"
+#include "mcm_loot.h"
 #include "runtime.h"
 
-#include <stdio.h>
 #include <string.h>
 
-#include <string>
-#include <vector>
-
-// Optional Mod Config Menu page. MCM finds MCM_Describe if it is installed.
+// Optional Mod Config Menu pages. MCM finds MCM_Describe if it is installed.
 // The plugin still reads and writes mod-config.json when MCM is absent.
 // Callback rows (API v3) and defaultValue (v5) keep the values in memory and
-// in that JSON file. The always-loot list (API v6) is rebuilt when the page
-// is shown. Previous / Next also rebuild, which is how a new search applies.
+// in that JSON file. The always-loot picker is a second page.
 
 namespace
 {
-
-static const int kPageSize = 16;
 
 enum Bind
 {
@@ -68,18 +61,6 @@ enum Bind
 
 int g_id[B_COUNT];
 bool g_idsReady = false;
-
-char g_search[96];
-int g_whitelistOnly = 0;
-int g_page = 0;
-
-struct LootRow
-{
-    std::string id;
-    std::string label;
-};
-
-LootRow g_rows[kPageSize];
 
 void ReadyIds()
 {
@@ -316,258 +297,6 @@ void AddNumber(MCM_Api* api, const char* label, const char* tip, Bind bind, floa
     AddDefault(api, def);
 }
 
-char Fold(char c)
-{
-    if (c >= 'A' && c <= 'Z')
-    {
-        return (char)(c - 'A' + 'a');
-    }
-    return c;
-}
-
-bool ContainsFold(const char* hay, const char* needle)
-{
-    if (!needle || !needle[0])
-    {
-        return true;
-    }
-    if (!hay)
-    {
-        return false;
-    }
-    for (const char* start = hay; *start; ++start)
-    {
-        const char* a = start;
-        const char* b = needle;
-        while (*a && *b && Fold(*a) == Fold(*b))
-        {
-            ++a;
-            ++b;
-        }
-        if (!*b)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-int __cdecl GetSearch(void*, char* out, unsigned outSize)
-{
-    if (!out || outSize == 0)
-    {
-        return 1;
-    }
-    strncpy(out, g_search, outSize - 1);
-    out[outSize - 1] = 0;
-    return 0;
-}
-
-int __cdecl SetSearch(void*, const char* value, char*, unsigned)
-{
-    g_search[0] = 0;
-    if (value)
-    {
-        strncpy(g_search, value, sizeof(g_search) - 1);
-        g_search[sizeof(g_search) - 1] = 0;
-    }
-    g_page = 0;
-    return 0;
-}
-
-int __cdecl GetWhitelistOnly(void*, int* out)
-{
-    if (!out)
-    {
-        return 1;
-    }
-    *out = g_whitelistOnly ? 1 : 0;
-    return 0;
-}
-
-int __cdecl SetWhitelistOnly(void*, int value, char*, unsigned)
-{
-    g_whitelistOnly = value != 0 ? 1 : 0;
-    g_page = 0;
-    return 0;
-}
-
-int __cdecl PrevPage(void*, char*, unsigned)
-{
-    if (g_page > 0)
-    {
-        g_page -= 1;
-    }
-    return 0;
-}
-
-int __cdecl NextPage(void*, char*, unsigned)
-{
-    g_page += 1;
-    return 0;
-}
-
-int __cdecl GetLootRow(void* ud, int* out)
-{
-    LootRow* row = static_cast<LootRow*>(ud);
-    PluginConfig* config = Config();
-    if (!row || row->id.empty() || !config || !out)
-    {
-        return 1;
-    }
-    *out = ksm::WhitelistContains(config->looting.alwaysLootIds, row->id.c_str()) ? 1 : 0;
-    return 0;
-}
-
-int __cdecl SetLootRow(void* ud, int value, char*, unsigned)
-{
-    LootRow* row = static_cast<LootRow*>(ud);
-    PluginConfig* config = Config();
-    if (!row || row->id.empty() || !config)
-    {
-        return 1;
-    }
-    std::vector<std::string>& ids = config->looting.alwaysLootIds;
-    size_t found = ids.size();
-    for (size_t i = 0; i < ids.size(); ++i)
-    {
-        if (ids[i] == row->id)
-        {
-            found = i;
-            break;
-        }
-    }
-    if (value)
-    {
-        if (found == ids.size())
-        {
-            ids.push_back(row->id);
-        }
-    }
-    else if (found < ids.size())
-    {
-        std::vector<std::string>::iterator it = ids.begin();
-        for (size_t i = 0; i < found; ++i)
-        {
-            ++it;
-        }
-        ids.erase(it);
-    }
-    ksm::CommitLiveConfig();
-    return 0;
-}
-
-void __cdecl BuildLootRows(MCM_Api* api, void*)
-{
-    if (!api || api->version < 3 || !api->section || !api->toggleFn)
-    {
-        return;
-    }
-
-    bool loaded = ksm::EnsureItemCatalog();
-    int catalogCount = loaded ? ksm::CatalogSize() : 0;
-    std::vector<int> matches;
-    if (catalogCount > 0)
-    {
-        matches.reserve((size_t)catalogCount);
-    }
-    PluginConfig* config = Config();
-    for (int i = 0; i < catalogCount; ++i)
-    {
-        ksm::CatalogEntry entry = ksm::CatalogAt(i);
-        if (!entry.id || !entry.id[0] || !entry.title)
-        {
-            continue;
-        }
-        if (g_whitelistOnly)
-        {
-            if (!config || !ksm::WhitelistContains(config->looting.alwaysLootIds, entry.id))
-            {
-                continue;
-            }
-        }
-        if (!ContainsFold(entry.title, g_search))
-        {
-            continue;
-        }
-        matches.push_back(i);
-    }
-
-    int matchCount = (int)matches.size();
-    int pages = matchCount > 0 ? (matchCount + kPageSize - 1) / kPageSize : 1;
-    if (g_page >= pages)
-    {
-        g_page = pages - 1;
-    }
-    if (g_page < 0)
-    {
-        g_page = 0;
-    }
-
-    int missing = 0;
-    if (loaded && config)
-    {
-        for (size_t i = 0; i < config->looting.alwaysLootIds.size(); ++i)
-        {
-            if (!ksm::CatalogHasId(config->looting.alwaysLootIds[i].c_str()))
-            {
-                missing += 1;
-            }
-        }
-    }
-
-    char line[160];
-    if (!loaded || catalogCount <= 0)
-    {
-        sprintf(line, "Item titles are not loaded yet");
-    }
-    else if (missing > 0)
-    {
-        sprintf(line, "Page %d / %d (%d items, %d not loaded)", g_page + 1, pages, matchCount, missing);
-    }
-    else
-    {
-        sprintf(line, "Page %d / %d (%d items)", g_page + 1, pages, matchCount);
-    }
-    api->section(api, line);
-
-    if (!loaded || catalogCount <= 0)
-    {
-        return;
-    }
-
-    int start = g_page * kPageSize;
-    for (int slot = 0; slot < kPageSize; ++slot)
-    {
-        int index = start + slot;
-        g_rows[slot].id.clear();
-        g_rows[slot].label.clear();
-        if (index >= matchCount)
-        {
-            continue;
-        }
-        ksm::CatalogEntry entry = ksm::CatalogAt(matches[(size_t)index]);
-        if (!entry.id || !entry.label || !entry.label[0])
-        {
-            continue;
-        }
-        g_rows[slot].id = entry.id;
-        g_rows[slot].label = entry.label;
-        for (int prev = 0; prev < slot; ++prev)
-        {
-            if (g_rows[prev].label == g_rows[slot].label)
-            {
-                g_rows[slot].label.append(" (item)");
-                break;
-            }
-        }
-        api->toggleFn(api, g_rows[slot].label.c_str(),
-            "Always loot this item. The name is the in-game title.",
-            &GetLootRow, &SetLootRow, &g_rows[slot], 0);
-        AddDefault(api, "0");
-    }
-}
-
 }
 
 extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
@@ -621,8 +350,8 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
     AddInt(api, "Feeding interval", "Milliseconds between feeding checks.", B_FEED_INTERVAL, 100, 60000, "2000");
 
     api->section(api, "Looting and gear");
-    AddToggle(api, "Looting enabled", "Loot and equip for the current squad while it is not in combat.", B_LOOTING, "1");
-    AddToggle(api, "Always loot", "Pick up items on the always-loot list.", B_ALWAYS_LOOT, "1");
+    AddToggle(api, "Looting enabled", "Loot downed, unconscious, and dead enemies, including while a fight is still going.", B_LOOTING, "1");
+    AddToggle(api, "Always loot", "Pick up items chosen on the Kenshi Squad Manager: Always-Loot page.", B_ALWAYS_LOOT, "1");
     AddToggle(api, "Auto-equip weapons", "Replace a weapon only with the same type at a higher grade. Empty hands stay empty.", B_AUTO_WEAPONS, "1");
     AddToggle(api, "Auto-equip armour", "Equip the highest coverage and resistance for each armour slot. Stealth is ignored.", B_AUTO_ARMOR, "1");
     AddToggle(api, "Stockpile to pack animals", "Move spare gear of the chosen grade onto pack animals.", B_STOCKPILE, "1");
@@ -632,32 +361,14 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
         "Prototype", "Shoddy", "Standard", "High", "Specialist", "Masterwork"
     };
     api->choiceFn(api, "Minimum stockpile grade",
-        "Unequipped weapons and armour below this grade stay put. Standard is 40 and above.",
+        "Spare weapons and armour below this grade stay put. Standard is level 36 through 50. Higher grades are kept too.",
         &GetInt, &SetInt, &g_id[B_GRADE], kGrades, kGradeLabels, 6, 0);
     AddDefault(api, "2");
-    AddInt(api, "Loot radius", "Metres around a squad member. Downed or dead enemies and loose items inside it can be looted.", B_LOOT_RADIUS, 1, 250, "30");
+    AddInt(api, "Loot radius", "Metres around a squad member. Downed, unconscious, or dead enemies and loose items inside it can be looted.", B_LOOT_RADIUS, 1, 250, "30");
     AddInt(api, "Looting interval", "Milliseconds between looting checks.", B_LOOT_INTERVAL, 100, 60000, "1500");
-
-    api->section(api, "Always-loot items");
-    if (api->version >= 6 && api->rows)
-    {
-        api->textFn(api, "Search",
-            "Filter by the in-game item title. Previous or Next page applies the text.",
-            &GetSearch, &SetSearch, 0, 0);
-        AddDefault(api, "");
-        api->toggleFn(api, "Whitelisted only",
-            "Show only items already on the always-loot list. Previous or Next page applies this.",
-            &GetWhitelistOnly, &SetWhitelistOnly, 0, 0);
-        AddDefault(api, "0");
-        api->action(api, "Previous page", "Previous page of item titles. Also applies the search.", &PrevPage, 0, 0);
-        api->action(api, "Next page", "Next page of item titles. Also applies the search.", &NextPage, 0, 0);
-        api->rows(api, &BuildLootRows, 0);
-    }
-    else
-    {
-        api->section(api, "Item list needs a newer Mod Config Menu. Edit always_loot_ids in mod-config.json.");
-    }
 
     api->section(api, "Logging");
     AddToggle(api, "Debug logging", "Extra lines in RE_Kenshi_log.txt.", B_DEBUG, "0");
+
+    ksm::DescribeAlwaysLootPage(api);
 }

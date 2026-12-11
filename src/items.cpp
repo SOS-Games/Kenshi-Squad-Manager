@@ -3,6 +3,7 @@
 #include "items.h"
 
 #include "game_read.h"
+#include "grade.h"
 #include "log.h"
 #include "offsets.h"
 
@@ -38,20 +39,6 @@ static const int kArmorSlots[] = {
     ATTACH_BELT,
     ATTACH_NECK
 };
-
-int GradeFloor(int grade)
-{
-    static const int kFloors[6] = { 0, 20, 40, 60, 80, 95 };
-    if (grade < 0)
-    {
-        grade = 0;
-    }
-    if (grade > 5)
-    {
-        grade = 5;
-    }
-    return kFloors[grade];
-}
 
 bool Seen(void** seen, int seenCount, void* pointer)
 {
@@ -117,7 +104,8 @@ void VisitInventory(Inventory* inv, ItemFn fn, void* user, int depth)
                     seenCount += 1;
                 }
                 fn(item, inv, user);
-                if (depth < 2 && item->_NV_getClassType() == CONTAINER)
+                // Virtual: Item::_NV_getClassType does not see a ContainerItem override.
+                if (depth < 2 && item->getClassType() == CONTAINER)
                 {
                     ContainerItem* box = static_cast<ContainerItem*>(item);
                     Inventory* inner = box->_NV_getInventory();
@@ -208,11 +196,101 @@ void VisitCharacterItems(Character* who, ItemFn fn, void* user)
     VisitInventory(inv, fn, user, 0);
 }
 
-bool IsPackAnimal(Character* who)
+bool SectionHasGrid(Inventory* inv, int minCells)
 {
-    if (!who || !who->isValid() || !who->_NV_isAnimal())
+    if (!inv || minCells < 1)
     {
         return false;
+    }
+    lektor<InventorySection*>& sections = inv->getAllSections();
+    LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
+    for (unsigned int s = 0; s < view.count; ++s)
+    {
+        InventorySection* section = view.data[s];
+        if (!section || ReadU8(section, kSectionEnabled) == 0)
+        {
+            continue;
+        }
+        int width = ReadI32(section, kSectionWidth);
+        int height = ReadI32(section, kSectionHeight);
+        if (width > 0 && height > 0 && width <= 64 && height <= 64 && width * height >= minCells)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+Inventory* BackpackInventory(Character* who)
+{
+    if (!who)
+    {
+        return 0;
+    }
+    ContainerItem* pack = who->hasABackpackOn();
+    if (!pack)
+    {
+        return 0;
+    }
+    return pack->_NV_getInventory();
+}
+
+bool InventoryRoom(Inventory* inv, GameData* data)
+{
+    return inv && data && inv->_NV_hasRoomForItem(data);
+}
+
+InventorySection* SectionHolding(Inventory* inv, Item* item)
+{
+    if (!inv || !item)
+    {
+        return 0;
+    }
+    lektor<InventorySection*>& sections = inv->getAllSections();
+    LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
+    for (unsigned int s = 0; s < view.count; ++s)
+    {
+        InventorySection* section = view.data[s];
+        if (section && section->hasItem(item))
+        {
+            return section;
+        }
+    }
+    return 0;
+}
+
+bool AddToBackpack(Character* to, Item* moving)
+{
+    Inventory* pack = BackpackInventory(to);
+    GameData* data = moving ? moving->_NV_getGameData() : 0;
+    if (!InventoryRoom(pack, data))
+    {
+        return false;
+    }
+    int quantity = ReadI32(moving, kItemQuantity);
+    if (quantity < 1)
+    {
+        quantity = 1;
+    }
+    if (pack->_NV_tryAddItem(moving, quantity))
+    {
+        return true;
+    }
+    return pack->_NV_addItem(moving, quantity, false, false);
+}
+
+bool IsPackAnimal(Character* who)
+{
+    // Virtual: Character::_NV_isAnimal is the humanoid body and returns null
+    // for a garru or a bull. Those animals keep their cargo in an equipped
+    // backpack ContainerItem, not in a large non-equip section.
+    if (!who || !who->isValid() || !who->isAnimal())
+    {
+        return false;
+    }
+    if (SectionHasGrid(BackpackInventory(who), 4))
+    {
+        return true;
     }
     Inventory* inv = who->_NV_getInventory();
     if (!inv)
@@ -248,13 +326,20 @@ bool HasRoomFor(Character* who, Item* item)
     {
         return false;
     }
-    Inventory* inv = who->_NV_getInventory();
     GameData* data = item->_NV_getGameData();
-    if (!inv || !data)
+    if (!data)
     {
         return false;
     }
-    return inv->_NV_hasRoomForItem(data);
+    if (InventoryRoom(BackpackInventory(who), data))
+    {
+        return true;
+    }
+    if (who->_NV_hasRoomForItem(data))
+    {
+        return true;
+    }
+    return InventoryRoom(who->_NV_getInventory(), data);
 }
 
 bool IsCookedFood(Item* item, Character* who)
@@ -276,7 +361,7 @@ bool IsCookedFood(Item* item, Character* who)
     {
         return false;
     }
-    return race->canEat(item, who->_NV_isAnimal() != 0);
+    return race->canEat(item, who->isAnimal() != 0);
 }
 
 int CountCookedFood(Character* who)
@@ -294,32 +379,29 @@ int GearLevel(Item* item)
     {
         return -1;
     }
-    Gear* gear = item->_NV_isGear();
+    // Virtual. Item::_NV_isGear is the base body and returns null for weapons
+    // and armour, so a stockpile check on an Item* never saw the gear.
+    Gear* gear = item->isGear();
     if (!gear)
     {
         return -1;
     }
-    return gear->_NV_getLevel();
+    return ReadI32(gear, kGearLevel0100);
 }
 
 bool IsWeaponItem(Item* item)
 {
-    return item && item->_NV_isWeapon() != 0;
+    return item && item->isWeapon() != 0;
 }
 
 bool IsArmorItem(Item* item)
 {
-    return item && item->_NV_isArmour() != 0 && item->_NV_isLockedArmour() == 0;
+    return item && item->isArmour() != 0 && item->isLockedArmour() == 0;
 }
 
 bool GearMeetsGrade(Item* item, int grade)
 {
-    int level = GearLevel(item);
-    if (level < 0)
-    {
-        return false;
-    }
-    return level >= GradeFloor(grade);
+    return LevelMeetsGrade(GearLevel(item), grade);
 }
 
 float ArmorScore(Item* item)
@@ -328,8 +410,8 @@ float ArmorScore(Item* item)
     {
         return -1.0f;
     }
-    Armour* armour = item->_NV_isArmour();
-    if (!armour || item->_NV_isLockedArmour())
+    Armour* armour = item->isArmour();
+    if (!armour || item->isLockedArmour())
     {
         return -1.0f;
     }
@@ -378,7 +460,7 @@ int ArmorSlot(Item* item)
 
 bool CanWearArmor(Character* who, Item* item)
 {
-    if (!who || !item || !who->isValid() || who->_NV_isAnimal())
+    if (!who || !item || !who->isValid() || who->isAnimal())
     {
         return false;
     }
@@ -429,11 +511,11 @@ bool CanWearArmor(Character* who, Item* item)
 
 bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
 {
-    if (!who || !candidate || !who->isValid() || who->_NV_isAnimal())
+    if (!who || !candidate || !who->isValid() || who->isAnimal())
     {
         return false;
     }
-    Weapon* next = candidate->_NV_isWeapon();
+    Weapon* next = candidate->isWeapon();
     if (!next)
     {
         return false;
@@ -443,7 +525,7 @@ bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
     {
         return false;
     }
-    int level = next->_NV_getLevel();
+    int level = ReadI32(next, kGearLevel0100);
     Inventory* inv = who->_NV_getInventory();
     Weapon* primary = inv ? inv->getPrimaryWeapon() : 0;
     Weapon* secondary = inv ? inv->getSecondaryWeapon() : 0;
@@ -453,11 +535,11 @@ bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
     }
 
     bool better = false;
-    if (primary && primary != next && primary->getCategory() == category && level > primary->_NV_getLevel())
+    if (primary && primary != next && primary->getCategory() == category && level > ReadI32(primary, kGearLevel0100))
     {
         better = true;
     }
-    if (secondary && secondary != primary && secondary != next && secondary->getCategory() == category && level > secondary->_NV_getLevel())
+    if (secondary && secondary != primary && secondary != next && secondary->getCategory() == category && level > ReadI32(secondary, kGearLevel0100))
     {
         better = true;
     }
@@ -481,19 +563,38 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
         {
             howMany = 1;
         }
+        // Worn gear stays in the equipped section until the character is told
+        // to take it off. removeItem on its own leaves that piece behind.
+        if (from && ReadU8(item, kItemEquipped) != 0)
+        {
+            InventorySection* section = SectionHolding(holder, item);
+            if (section && !section->name.empty())
+            {
+                // Virtual. Humans override unequip; Character::_NV_unequipItem
+                // does not take a bandit's worn piece off.
+                from->unequipItem(section->name, item);
+            }
+        }
         moving = holder->_NV_removeItemDontDestroy_returnsItem(item, howMany, true);
         if (!moving)
         {
             return 0;
         }
     }
+    if (IsPackAnimal(to) && AddToBackpack(to, moving))
+    {
+        return moving;
+    }
     if (!to->_NV_giveItem(moving, false, false))
     {
-        if (!from || !from->isValid() || !from->_NV_giveItem(moving, true, false))
+        if (!AddToBackpack(to, moving))
         {
-            Logf(LOG_ERROR, "An item left its holder and could not be given to the squad or returned.");
+            if (!from || !from->isValid() || !from->_NV_giveItem(moving, true, false))
+            {
+                Logf(LOG_ERROR, "An item left its holder and could not be given to the squad or returned.");
+            }
+            return 0;
         }
-        return 0;
     }
     return moving;
 }

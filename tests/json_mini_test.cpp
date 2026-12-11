@@ -1,4 +1,5 @@
 #include "config.h"
+#include "grade.h"
 #include "json_mini.h"
 
 #include <stdio.h>
@@ -180,6 +181,56 @@ void TestFeedingLootingConfig()
     remove(path);
 }
 
+void TestGradeBands()
+{
+    Expect(ksm::GradeFloor(0) == 0, "prototype floor");
+    Expect(ksm::GradeFloor(1) == 16, "shoddy floor");
+    Expect(ksm::GradeFloor(2) == 36, "standard floor");
+    Expect(ksm::GradeFloor(3) == 51, "high floor");
+    Expect(ksm::GradeFloor(4) == 66, "specialist floor");
+    Expect(ksm::GradeFloor(5) == 81, "masterwork floor");
+    Expect(ksm::GradeFloor(-1) == 0, "grade clamps low");
+    Expect(ksm::GradeFloor(9) == 81, "grade clamps high");
+
+    Expect(ksm::GradeIndexFromLevel(0) == 0, "level 0 is prototype");
+    Expect(ksm::GradeIndexFromLevel(15) == 0, "level 15 is prototype");
+    Expect(ksm::GradeIndexFromLevel(16) == 1, "level 16 is shoddy");
+    Expect(ksm::GradeIndexFromLevel(35) == 1, "level 35 is shoddy");
+    Expect(ksm::GradeIndexFromLevel(36) == 2, "level 36 is standard");
+    Expect(ksm::GradeIndexFromLevel(39) == 2, "level 39 is still standard");
+    Expect(ksm::GradeIndexFromLevel(50) == 2, "level 50 is standard");
+    Expect(ksm::GradeIndexFromLevel(51) == 3, "level 51 is high");
+    Expect(ksm::GradeIndexFromLevel(65) == 3, "level 65 is high");
+    Expect(ksm::GradeIndexFromLevel(66) == 4, "level 66 is specialist");
+    Expect(ksm::GradeIndexFromLevel(80) == 4, "level 80 is specialist");
+    Expect(ksm::GradeIndexFromLevel(81) == 5, "level 81 is masterwork");
+    Expect(ksm::GradeIndexFromLevel(100) == 5, "level 100 is masterwork");
+    Expect(ksm::GradeIndexFromLevel(-1) == -1, "missing level");
+
+    Expect(ksm::LevelMeetsGrade(36, 2), "standard 36 meets standard");
+    Expect(ksm::LevelMeetsGrade(39, 2), "standard 39 meets standard");
+    Expect(!ksm::LevelMeetsGrade(35, 2), "shoddy does not meet standard");
+    Expect(ksm::LevelMeetsGrade(81, 2), "masterwork meets standard");
+    Expect(!ksm::LevelMeetsGrade(50, 3), "standard does not meet high");
+    Expect(ksm::LevelMeetsGrade(51, 3), "high 51 meets high");
+    Expect(!ksm::LevelMeetsGrade(-1, 0), "missing level never meets a grade");
+    Expect(strcmp(ksm::GradeName(2), "Standard") == 0, "standard name");
+    Expect(strcmp(ksm::GradeName(5), "Masterwork") == 0, "masterwork name");
+}
+
+void TestGradeSettingUpdates()
+{
+    PluginConfig high;
+    const char* error = 0;
+    Expect(ksm::LoadConfigFromText("{\"looting\": {\"min_stockpile_grade\": 3}}", &high, &error), "load high grade");
+    Expect(high.looting.minStockpileGrade == 3, "saved grade is high");
+    PluginConfig standard;
+    Expect(ksm::LoadConfigFromText("{\"looting\": {\"min_stockpile_grade\": 2}}", &standard, &error), "load standard grade");
+    Expect(standard.looting.minStockpileGrade == 2, "saved grade is standard");
+    Expect(ksm::LevelMeetsGrade(39, standard.looting.minStockpileGrade), "reloaded standard keeps level 39");
+    Expect(!ksm::LevelMeetsGrade(39, high.looting.minStockpileGrade), "reloaded high still skips level 39");
+}
+
 }
 
 int main()
@@ -189,6 +240,8 @@ int main()
     TestShippedConfig();
     TestStringArray();
     TestFeedingLootingConfig();
+    TestGradeBands();
+    TestGradeSettingUpdates();
     if (g_failures == 0)
     {
         printf("json_mini_test passed\n");
