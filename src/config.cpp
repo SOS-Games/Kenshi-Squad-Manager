@@ -6,7 +6,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace ksm
 {
@@ -107,6 +109,40 @@ void ClampConfig(PluginConfig* config)
     {
         config->healing.minAidScore = 0.0;
     }
+    config->feeding.hungerThreshold = ClampInt(config->feeding.hungerThreshold, 0, 300);
+    config->feeding.targetFoodCount = ClampInt(config->feeding.targetFoodCount, 1, 30);
+    config->feeding.humanDonorReserve = ClampInt(config->feeding.humanDonorReserve, 0, 30);
+    config->feeding.checkIntervalMs = ClampInt(config->feeding.checkIntervalMs, 100, 60000);
+    config->looting.minStockpileGrade = ClampInt(config->looting.minStockpileGrade, 0, 5);
+    config->looting.lootRadiusM = ClampInt(config->looting.lootRadiusM, 1, 250);
+    config->looting.checkIntervalMs = ClampInt(config->looting.checkIntervalMs, 100, 60000);
+
+    std::vector<std::string> kept;
+    for (size_t i = 0; i < config->looting.alwaysLootIds.size(); ++i)
+    {
+        const std::string& id = config->looting.alwaysLootIds[i];
+        if (id.empty() || id.size() > 200)
+        {
+            continue;
+        }
+        bool control = false;
+        for (size_t c = 0; c < id.size(); ++c)
+        {
+            unsigned char ch = (unsigned char)id[c];
+            if (ch < 32 || ch == 127)
+            {
+                control = true;
+                break;
+            }
+        }
+        if (!control)
+        {
+            kept.push_back(id);
+        }
+    }
+    std::sort(kept.begin(), kept.end());
+    kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+    config->looting.alwaysLootIds.swap(kept);
 }
 
 bool ApplyText(const char* text, PluginConfig* config, const char** error)
@@ -251,6 +287,111 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
         config->healing.orderReissueMs = (int)number;
     }
 
+    if (!ReadSection(begin, end, "feeding", &sectionBegin, &sectionEnd, &present, error))
+    {
+        return false;
+    }
+    if (present)
+    {
+        if (!ReadBool(sectionBegin, sectionEnd, "enabled", &config->feeding.enabled, error))
+        {
+            return false;
+        }
+        double number = config->feeding.hungerThreshold;
+        if (!ReadNumber(sectionBegin, sectionEnd, "hunger_threshold", &number, error))
+        {
+            return false;
+        }
+        config->feeding.hungerThreshold = (int)number;
+        number = config->feeding.targetFoodCount;
+        if (!ReadNumber(sectionBegin, sectionEnd, "target_food_count", &number, error))
+        {
+            return false;
+        }
+        config->feeding.targetFoodCount = (int)number;
+        if (!ReadBool(sectionBegin, sectionEnd, "pull_from_squad", &config->feeding.pullFromSquad, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "pull_from_pack_animals", &config->feeding.pullFromPackAnimals, error))
+        {
+            return false;
+        }
+        number = config->feeding.humanDonorReserve;
+        if (!ReadNumber(sectionBegin, sectionEnd, "human_donor_reserve", &number, error))
+        {
+            return false;
+        }
+        config->feeding.humanDonorReserve = (int)number;
+        number = config->feeding.checkIntervalMs;
+        if (!ReadNumber(sectionBegin, sectionEnd, "check_interval_ms", &number, error))
+        {
+            return false;
+        }
+        config->feeding.checkIntervalMs = (int)number;
+    }
+
+    if (!ReadSection(begin, end, "looting", &sectionBegin, &sectionEnd, &present, error))
+    {
+        return false;
+    }
+    if (present)
+    {
+        if (!ReadBool(sectionBegin, sectionEnd, "enabled", &config->looting.enabled, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "always_loot", &config->looting.alwaysLoot, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "auto_equip_weapons", &config->looting.autoEquipWeapons, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "auto_equip_armor", &config->looting.autoEquipArmor, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "stockpile_to_pack_animals", &config->looting.stockpileToPackAnimals, error))
+        {
+            return false;
+        }
+        if (!ReadBool(sectionBegin, sectionEnd, "stockpile_always_loot", &config->looting.stockpileAlwaysLoot, error))
+        {
+            return false;
+        }
+        double number = config->looting.minStockpileGrade;
+        if (!ReadNumber(sectionBegin, sectionEnd, "min_stockpile_grade", &number, error))
+        {
+            return false;
+        }
+        config->looting.minStockpileGrade = (int)number;
+        number = config->looting.lootRadiusM;
+        if (!ReadNumber(sectionBegin, sectionEnd, "loot_radius_m", &number, error))
+        {
+            return false;
+        }
+        config->looting.lootRadiusM = (int)number;
+        number = config->looting.checkIntervalMs;
+        if (!ReadNumber(sectionBegin, sectionEnd, "check_interval_ms", &number, error))
+        {
+            return false;
+        }
+        config->looting.checkIntervalMs = (int)number;
+
+        const char* listBegin = 0;
+        const char* listEnd = 0;
+        if (FindField(sectionBegin, sectionEnd, "always_loot_ids", &listBegin, &listEnd))
+        {
+            if (!ParseStringArray(listBegin, listEnd, &config->looting.alwaysLootIds))
+            {
+                *error = "always_loot_ids";
+                return false;
+            }
+        }
+    }
+
     ClampConfig(config);
     return true;
 }
@@ -286,6 +427,25 @@ void ApplyDefaultConfig(PluginConfig* config)
     config->healing.minAidScore = 0.01;
     config->healing.maxOrdersPerTick = 3;
     config->healing.orderReissueMs = 3000;
+
+    config->feeding.enabled = true;
+    config->feeding.hungerThreshold = 220;
+    config->feeding.targetFoodCount = 2;
+    config->feeding.pullFromSquad = true;
+    config->feeding.pullFromPackAnimals = true;
+    config->feeding.humanDonorReserve = 1;
+    config->feeding.checkIntervalMs = 2000;
+
+    config->looting.enabled = true;
+    config->looting.alwaysLoot = true;
+    config->looting.autoEquipWeapons = true;
+    config->looting.autoEquipArmor = true;
+    config->looting.stockpileToPackAnimals = true;
+    config->looting.stockpileAlwaysLoot = true;
+    config->looting.minStockpileGrade = 2;
+    config->looting.lootRadiusM = 30;
+    config->looting.checkIntervalMs = 1500;
+    config->looting.alwaysLootIds.clear();
 }
 
 bool LoadConfigFromText(const char* text, PluginConfig* config, const char** error)
@@ -346,10 +506,10 @@ bool LoadConfigFile(const char* path, PluginConfig* config, const char** error)
         return false;
     }
     long size = ftell(file);
-    if (size < 0 || size > 262144)
+    if (size < 0 || size > 1048576)
     {
         fclose(file);
-        *error = "mod-config.json is empty or larger than 256 KB";
+        *error = "mod-config.json is empty or larger than 1 MB";
         return false;
     }
     if (fseek(file, 0, SEEK_SET) != 0)
@@ -393,6 +553,230 @@ bool ConfigStamp(const char* path, long long* stamp, bool* exists)
     *exists = true;
     *stamp = ((long long)info.st_mtime * 1000003LL) ^ (long long)info.st_size;
     return true;
+}
+
+void NormalizeConfig(PluginConfig* config)
+{
+    if (!config)
+    {
+        return;
+    }
+    ClampConfig(config);
+}
+
+void AppendEscaped(std::string* out, const std::string& text)
+{
+    out->push_back('"');
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        char c = text[i];
+        if (c == '\\' || c == '"')
+        {
+            out->push_back('\\');
+            out->push_back(c);
+        }
+        else if (c == '\n')
+        {
+            out->append("\\n");
+        }
+        else if (c == '\r')
+        {
+            out->append("\\r");
+        }
+        else if (c == '\t')
+        {
+            out->append("\\t");
+        }
+        else
+        {
+            out->push_back(c);
+        }
+    }
+    out->push_back('"');
+}
+
+void AppendBool(std::string* out, bool value)
+{
+    out->append(value ? "true" : "false");
+}
+
+void AppendInt(std::string* out, int value)
+{
+    char buf[32];
+    sprintf(buf, "%d", value);
+    out->append(buf);
+}
+
+void AppendNumber(std::string* out, double value)
+{
+    char buf[64];
+    sprintf(buf, "%.4f", value);
+    char* dot = strchr(buf, '.');
+    if (dot)
+    {
+        char* end = buf + strlen(buf) - 1;
+        while (end > dot && *end == '0')
+        {
+            *end = 0;
+            --end;
+        }
+        if (end == dot)
+        {
+            *end = 0;
+        }
+    }
+    out->append(buf);
+}
+
+bool SaveConfigFile(const char* path, const PluginConfig& config)
+{
+    if (!path || !path[0])
+    {
+        return false;
+    }
+
+    std::string text;
+    text.reserve(4096 + config.looting.alwaysLootIds.size() * 48);
+    text.append("{\n");
+    text.append("    \"_comment\": \"Kenshi Squad Manager. Edits apply on the next tick. Only the currently selected squad is automated. MCM writes this file.\",\n");
+    text.append("    \"enabled\": ");
+    AppendBool(&text, config.enabled);
+    text.append(",\n    \"debug_logging\": ");
+    AppendBool(&text, config.debugLogging);
+    text.append(",\n    \"tick_interval_ms\": ");
+    AppendInt(&text, config.tickIntervalMs);
+    text.append(",\n    \"combat\": {\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.combat.enabled);
+    text.append(",\n        \"skip_downed\": ");
+    AppendBool(&text, config.combat.skipDowned);
+    text.append(",\n        \"skip_unconscious\": ");
+    AppendBool(&text, config.combat.skipUnconscious);
+    text.append(",\n        \"skip_incapacitated\": ");
+    AppendBool(&text, config.combat.skipIncapacitated);
+    text.append(",\n        \"skip_carriers\": ");
+    AppendBool(&text, config.combat.skipCarriers);
+    text.append(",\n        \"skip_near_death\": ");
+    AppendBool(&text, config.combat.skipNearDeath);
+    text.append(",\n        \"include_animals\": ");
+    AppendBool(&text, config.combat.includeAnimals);
+    text.append(",\n        \"restore_passive_after_combat\": ");
+    AppendBool(&text, config.combat.restorePassiveAfterCombat);
+    text.append(",\n        \"near_death_health_fraction\": ");
+    AppendNumber(&text, config.combat.nearDeathHealthFraction);
+    text.append(",\n        \"order_reissue_ms\": ");
+    AppendInt(&text, config.combat.orderReissueMs);
+    text.append("\n    },\n    \"healing\": {\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.healing.enabled);
+    text.append(",\n        \"post_combat_cooldown_ms\": ");
+    AppendInt(&text, config.healing.postCombatCooldownMs);
+    text.append(",\n        \"hostile_clear_radius_m\": ");
+    AppendNumber(&text, config.healing.hostileClearRadiusM);
+    text.append(",\n        \"keep_kits_on_donor\": ");
+    AppendInt(&text, config.healing.keepKitsOnDonor);
+    text.append(",\n        \"share_robot_kits\": ");
+    AppendBool(&text, config.healing.shareRobotKits);
+    text.append(",\n        \"min_aid_score\": ");
+    AppendNumber(&text, config.healing.minAidScore);
+    text.append(",\n        \"max_orders_per_tick\": ");
+    AppendInt(&text, config.healing.maxOrdersPerTick);
+    text.append(",\n        \"order_reissue_ms\": ");
+    AppendInt(&text, config.healing.orderReissueMs);
+    text.append("\n    },\n    \"feeding\": {\n");
+    text.append("        \"_comment\": \"Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200.\",\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.feeding.enabled);
+    text.append(",\n        \"hunger_threshold\": ");
+    AppendInt(&text, config.feeding.hungerThreshold);
+    text.append(",\n        \"target_food_count\": ");
+    AppendInt(&text, config.feeding.targetFoodCount);
+    text.append(",\n        \"pull_from_squad\": ");
+    AppendBool(&text, config.feeding.pullFromSquad);
+    text.append(",\n        \"pull_from_pack_animals\": ");
+    AppendBool(&text, config.feeding.pullFromPackAnimals);
+    text.append(",\n        \"human_donor_reserve\": ");
+    AppendInt(&text, config.feeding.humanDonorReserve);
+    text.append(",\n        \"check_interval_ms\": ");
+    AppendInt(&text, config.feeding.checkIntervalMs);
+    text.append("\n    },\n    \"looting\": {\n");
+    text.append("        \"_comment\": \"min_stockpile_grade: 0 Prototype, 1 Shoddy, 2 Standard, 3 High, 4 Specialist, 5 Masterwork. always_loot_ids are GameData stringIDs.\",\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.looting.enabled);
+    text.append(",\n        \"always_loot\": ");
+    AppendBool(&text, config.looting.alwaysLoot);
+    text.append(",\n        \"auto_equip_weapons\": ");
+    AppendBool(&text, config.looting.autoEquipWeapons);
+    text.append(",\n        \"auto_equip_armor\": ");
+    AppendBool(&text, config.looting.autoEquipArmor);
+    text.append(",\n        \"stockpile_to_pack_animals\": ");
+    AppendBool(&text, config.looting.stockpileToPackAnimals);
+    text.append(",\n        \"stockpile_always_loot\": ");
+    AppendBool(&text, config.looting.stockpileAlwaysLoot);
+    text.append(",\n        \"min_stockpile_grade\": ");
+    AppendInt(&text, config.looting.minStockpileGrade);
+    text.append(",\n        \"loot_radius_m\": ");
+    AppendInt(&text, config.looting.lootRadiusM);
+    text.append(",\n        \"check_interval_ms\": ");
+    AppendInt(&text, config.looting.checkIntervalMs);
+    text.append(",\n        \"always_loot_ids\": [");
+    for (size_t i = 0; i < config.looting.alwaysLootIds.size(); ++i)
+    {
+        if (i)
+        {
+            text.append(", ");
+        }
+        AppendEscaped(&text, config.looting.alwaysLootIds[i]);
+    }
+    text.append("]\n    }\n}\n");
+
+    std::string tempPath = std::string(path) + ".tmp";
+    FILE* file = fopen(tempPath.c_str(), "wb");
+    if (!file)
+    {
+        return false;
+    }
+    size_t wrote = fwrite(&text[0], 1, text.size(), file);
+    if (fclose(file) != 0 || wrote != text.size())
+    {
+        remove(tempPath.c_str());
+        return false;
+    }
+    remove(path);
+    if (rename(tempPath.c_str(), path) != 0)
+    {
+        remove(tempPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool WhitelistContains(const std::vector<std::string>& ids, const char* id)
+{
+    if (!id || !id[0] || ids.empty())
+    {
+        return false;
+    }
+    int lo = 0;
+    int hi = (int)ids.size() - 1;
+    while (lo <= hi)
+    {
+        int mid = lo + (hi - lo) / 2;
+        int cmp = strcmp(ids[(size_t)mid].c_str(), id);
+        if (cmp == 0)
+        {
+            return true;
+        }
+        if (cmp < 0)
+        {
+            lo = mid + 1;
+        }
+        else
+        {
+            hi = mid - 1;
+        }
+    }
+    return false;
 }
 
 }

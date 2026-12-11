@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <string>
+#include <vector>
+
 namespace ksm
 {
 namespace
@@ -346,6 +349,167 @@ bool ParseNumber(const char* begin, const char* end, double* out)
     }
     *out = value;
     return true;
+}
+
+int HexNibble(char c)
+{
+    if (c >= '0' && c <= '9')
+    {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f')
+    {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F')
+    {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+bool UnescapeString(const char* begin, const char* end, std::string* out)
+{
+    out->clear();
+    if (!begin || begin > end)
+    {
+        return false;
+    }
+    if (begin == end)
+    {
+        return true;
+    }
+    const char* p = begin;
+    while (p < end)
+    {
+        if (*p != '\\')
+        {
+            out->push_back(*p);
+            ++p;
+            continue;
+        }
+        if (p + 1 >= end)
+        {
+            return false;
+        }
+        char code = p[1];
+        p += 2;
+        if (code == '"' || code == '\\' || code == '/')
+        {
+            out->push_back(code);
+        }
+        else if (code == 'b')
+        {
+            out->push_back('\b');
+        }
+        else if (code == 'f')
+        {
+            out->push_back('\f');
+        }
+        else if (code == 'n')
+        {
+            out->push_back('\n');
+        }
+        else if (code == 'r')
+        {
+            out->push_back('\r');
+        }
+        else if (code == 't')
+        {
+            out->push_back('\t');
+        }
+        else if (code == 'u')
+        {
+            if (p + 4 > end)
+            {
+                return false;
+            }
+            int value = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                int nibble = HexNibble(p[i]);
+                if (nibble < 0)
+                {
+                    return false;
+                }
+                value = (value << 4) | nibble;
+            }
+            p += 4;
+            if (value >= 32 && value < 127)
+            {
+                out->push_back((char)value);
+            }
+            else
+            {
+                out->push_back('?');
+            }
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ParseStringArray(const char* begin, const char* end, std::vector<std::string>* out)
+{
+    if (!begin || !end || !out || begin > end)
+    {
+        return false;
+    }
+    const char* p = SkipWs(begin, end);
+    if (p >= end || *p != '[')
+    {
+        return false;
+    }
+    ++p;
+    out->clear();
+    bool expectValue = false;
+    while (p < end)
+    {
+        p = SkipWs(p, end);
+        if (p >= end)
+        {
+            return false;
+        }
+        if (*p == ']')
+        {
+            if (expectValue)
+            {
+                return false;
+            }
+            return SkipWs(p + 1, end) == end;
+        }
+        if (*p == ',')
+        {
+            return false;
+        }
+        if (*p != '"')
+        {
+            return false;
+        }
+        const char* stringEnd = 0;
+        const char* after = 0;
+        if (!ParseStringBounds(p, end, &stringEnd, &after))
+        {
+            return false;
+        }
+        std::string text;
+        if (!UnescapeString(p + 1, stringEnd, &text))
+        {
+            return false;
+        }
+        out->push_back(text);
+        p = SkipWs(after, end);
+        expectValue = false;
+        if (p < end && *p == ',')
+        {
+            ++p;
+            expectValue = true;
+        }
+    }
+    return false;
 }
 
 }

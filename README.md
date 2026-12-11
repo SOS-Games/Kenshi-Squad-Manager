@@ -1,11 +1,15 @@
 # Kenshi Squad Manager
 
-Phase 1 of a RE_Kenshi plugin that automates the squad you currently have selected. It does not touch your other squads, and it does not use hotkeys. Two modules run on a timer:
+A RE_Kenshi plugin that automates the squad you currently have selected. It does not touch your other squads, and it does not use hotkeys. Four modules run on a timer when they are enabled in `mod-config.json`:
 
 - **Combat.** When anyone in the current squad is attacking or being attacked, the other members who can still fight are ordered onto the nearest hostile. Members who are taking hits without fighting back (passive, or idle with no target) are forced to engage. Passive is turned back on after the fight for people this plugin cleared.
 - **Healing.** After the fight has been quiet for a few seconds, squadmates treat the worst injuries first: bleeding, then the people closest to going down. If the medic has no first aid kit, a spare is taken from whoever in the squad has the most, including pack animals. The donor keeps one kit when they can. Skeleton and robotic-limb injuries use a robotics repair kit when that sharing is enabled.
+- **Feeding.** Cooked food is moved into the inventory of squad members who eat, before hunger falls to the raw-meat line. Food comes from other members of this squad and from pack animals in this squad. Skeletons and other races that do not eat are skipped. Raw meat is not treated as cooked food.
+- **Looting and gear.** While the current squad is not in a fight, it picks up whitelisted items and useful gear from downed or dead enemies and from loose items nearby. A weapon is replaced only by the same weapon type at a higher grade. Empty hands stay empty. Armour is chosen by coverage and cut, blunt, and harpoon resistance. Spare gear at or above the chosen grade can be moved onto pack animals.
 
 Carrying downed people to beds is intentionally not in this version.
+
+If [Mod Config Menu](https://github.com/xxxLEOPARDxxx/LEOPARD-Kenshi-Plugins) is installed, the same settings appear under Options → MCM. The plugin does not require it. Without MCM, edit `mod-config.json`. The menu header is vendored from xxxLEOPARDxxx (`shared/ModConfigMenu.h`).
 
 The plugin is GPL-3.0 because KenshiLib is GPL-3.0. See `LICENSE`.
 
@@ -26,15 +30,15 @@ Kenshi\mods\Kenshi-Squad-Manager\
 Start Kenshi and look at `RE_Kenshi_log.txt`. A working load looks like:
 
 ```text
-Kenshi-Squad-Manager INFO: Kenshi Squad Manager 0.1.0 loading.
-Kenshi-Squad-Manager INFO: Settings loaded. enabled=1 tick=750ms combat=1 healing=1 debug=0.
-Kenshi-Squad-Manager INFO: Watching the selected squad. Combat and healing run on a timer. No hotkeys.
+Kenshi-Squad-Manager INFO: Kenshi Squad Manager 0.2.0 loading.
+Kenshi-Squad-Manager INFO: Settings loaded. enabled=1 tick=750ms combat=1 healing=1 feeding=1 looting=1 debug=0.
+Kenshi-Squad-Manager INFO: Watching the selected squad. Combat, healing, feeding, and looting run on a timer. No hotkeys.
 Kenshi-Squad-Manager INFO: Watching the current squad (N members).
 ```
 
 Supported game versions are Kenshi 1.0.65 and 1.0.68, Steam and GOG. Any other version logs an error and the plugin stays inactive.
 
-Edits to `mod-config.json` are picked up on the next tick. You do not need to restart unless the file was missing when the plugin loaded and you want a clean log. Set `debug_logging` to `true` while testing. That adds one line per attack order, passive change, kit move, and heal order. Leave it off in normal play.
+Edits to `mod-config.json` are picked up on the next tick. Changes made in Mod Config Menu are written back to that file immediately. You do not need to restart unless the file was missing when the plugin loaded and you want a clean log. Set `debug_logging` to `true` while testing. That adds one line per attack order, passive change, kit move, heal order, food move, and loot or equip. Leave it off in normal play.
 
 ## Build
 
@@ -71,7 +75,7 @@ build\Release\Kenshi-Squad-Manager\
 
 ## Settings
 
-`mod-config.json` sits next to the DLL. Unknown keys are ignored, so a future module can add its own section. A wrong type, such as `"enabled": 1`, is rejected and the previous settings stay in effect.
+`mod-config.json` sits next to the DLL. Unknown keys are ignored on load. A wrong type, such as `"enabled": 1`, is rejected and the previous settings stay in effect. Saving from Mod Config Menu rewrites the file from the known settings, so keep new keys in `SaveConfigFile` as well.
 
 | Key | Default | What it does |
 | --- | --- | --- |
@@ -96,6 +100,23 @@ build\Release\Kenshi-Squad-Manager\
 | `healing.min_aid_score` | 0.01 | Kenshi's own first-aid score required before a quiet injury is treated. Bleeding and "probably dying" skip this gate. |
 | `healing.max_orders_per_tick` | 3 | How many new heal orders one tick may issue. |
 | `healing.order_reissue_ms` | 3000 | Wait this long before ordering the same patient again. |
+| `feeding.enabled` | true | Restock cooked food for members who eat. |
+| `feeding.hunger_threshold` | 220 | Restock when hunger has fallen below this. The bar runs from 300 (full) toward 0. Raw meat is eaten near 200, and the starving label is near 100. Clamped to 0–300. |
+| `feeding.target_food_count` | 2 | Cooked food to leave on each eater. Clamped to 1–30. |
+| `feeding.pull_from_squad` | true | Take cooked food from other humanoids and from animals that are not pack animals. |
+| `feeding.pull_from_pack_animals` | true | Take cooked food from pack animals in this squad. |
+| `feeding.human_donor_reserve` | 1 | Cooked food a human donor keeps. A donor who is already under the hunger threshold keeps at least `target_food_count` instead. Pack animals keep none unless they are that hungry. |
+| `feeding.check_interval_ms` | 2000 | Time between feeding passes. Clamped to 100–60000. |
+| `looting.enabled` | true | Loot, equip, and stockpile. The pass does nothing while the squad is in combat. |
+| `looting.always_loot` | true | Pick up items whose GameData string id is in `always_loot_ids`. |
+| `looting.auto_equip_weapons` | true | Equip a weapon only when it is the same category as one the character already has equipped, and a strictly higher grade. Unarmed characters are left unarmed. |
+| `looting.auto_equip_armor` | true | Equip the highest coverage-and-resistance piece that fits the slot and the race. Stealth penalties are ignored. An empty armour slot can be filled. |
+| `looting.stockpile_to_pack_animals` | true | Move unequipped weapons and armour onto a pack animal in this squad when there is room. |
+| `looting.stockpile_always_loot` | true | Also move always-loot items onto those pack animals. |
+| `looting.min_stockpile_grade` | 2 | Lowest gear grade to stockpile. 0 Prototype (level 0), 1 Shoddy (20), 2 Standard (40), 3 High (60), 4 Specialist (80), 5 Masterwork (95). Weapons use the same level numbers. |
+| `looting.loot_radius_m` | 30 | Distance from a squad member. Clamped to 1–250. A few members are scanned each pass so a spread-out squad is still covered. |
+| `looting.check_interval_ms` | 1500 | Time between looting passes. Clamped to 100–60000. |
+| `looting.always_loot_ids` | `[]` | GameData `stringID` values, such as the id of an animal tooth or a hide from any loaded mod. The id is what is stored. The menu shows the in-game item title. An id whose mod is later removed stays in the file and is counted as not loaded. It is not shown as a title. |
 
 ## How it decides
 
@@ -105,6 +126,10 @@ Someone counts as in the fight when they are in combat, have an enemy attack tar
 
 Healing waits until that fight flag is clear and no known hostile is inside the radius. Patients can be down or unconscious. Dead members are skipped. Bleeding is treated before "probably dying", then higher first-aid score, then lower blood. Humans who are bleeding get a first aid kit even if their robotic score is worse. Skeletons get a robotics kit and are skipped when robot kits are disabled. Animals can donate kits. They are not used as medics. One medic is assigned to one patient. Nobody is ordered to carry a body to a bed.
 
+Feeding reads hunger as a 0–300 fullness bar (300 is full). It restocks when the value has fallen below `hunger_threshold`. A character is skipped when they are dead, a skeleton, marked robotic, or their race's hunger rate is 0. Cooked food is an item whose function is normal food (`ITEM_FOOD`), that still has charges, and that `RaceData::canEat` accepts for that character. Raw meat and other race-locked food (`ITEM_FOOD_RESTRICTED`) are left alone. Food inside an equipped backpack is counted. Each pass moves at most a few pieces, directly between inventories, including during combat. Human donors keep `human_donor_reserve` pieces. A donor who is already hungry keeps at least the target count.
+
+Looting returns immediately while `squad` is in a fight, so it does not pull people out of a swing to pick up gear. It looks at downed or dead characters who are not allies and not in the squad, and at loose items that are not still in someone's inventory. A loose item owned by a living ally is left alone. Bodies and loose items have to be inside the loot radius of a living member. Wanted loot is a whitelisted id, a weapon upgrade, a better armour piece, or gear that meets the stockpile grade. Weapons are compared with `Weapon::getCategory()` and `getLevel()`. The same category must already be equipped in the primary or secondary slot, and the new level must be strictly higher. Armour score is body-part coverage multiplied by cut, blunt, and pierce (harpoon) resistance. Stealth is not part of the score. Locked armour is never equipped. Hats, shirts, and boots are skipped when the race cannot wear them, and `RaceLimiter` plus the inventory section have to accept the piece. Animals are not given weapons or armour. The piece has to be a strictly better score for that slot; an empty armour slot is filled when the score is above zero. Spare unequipped gear at or above the grade, and optionally always-loot items, move onto a pack animal that has room. Equipped gear is not taken off someone to stockpile it. If nothing in the squad has room, the item stays where it was.
+
 ## What is read from offsets
 
 KenshiLib method calls are used wherever a method exists. A few plain fields are read at the byte offsets printed in the KenshiLib 0.5.0 headers, because those offsets belong to the game object and do not depend on this compiler's `std::string` layout:
@@ -113,13 +138,20 @@ KenshiLib method calls are used wherever a method exists. A few plain fields are
 | --- | --- | --- |
 | `CombatClass::attackersH` | 0x1F8 | `kenshi/combat/CombatClass.h` |
 | `CombatClass::threats` | 0x220 | same |
+| `MedicalSystem::hunger` | 0x60 | `kenshi/MedicalSystem.h` |
 | `MedicalSystem::blood` | 0x70 | `kenshi/MedicalSystem.h` |
 | `InventorySection::width` / `height` | 0x30 / 0x34 | `kenshi/Inventory.h` |
-| `chargesLeft`, `itemFunction`, `isEquipped`, `quantity` | 0x118, 0x124, 0x129, 0x12C | `kenshi/Item.h` |
+| `InventorySection` equip / enabled | 0xB4, 0xD0 | `kenshi/Inventory.h` |
+| `isInInventory`, `slotType`, `chargesLeft`, `itemFunction`, `isEquipped`, `quantity` | 0xD8, 0x110, 0x118, 0x124, 0x129, 0x12C | `kenshi/Item.h` |
+| `Armour` cut / blunt / pierce resistance | 0x228, 0x22C, 0x230 | `kenshi/Gear.h` |
+| `RaceData::hungerRate` | 0x70 | `kenshi/RaceData.h` |
 | `RaceData::robot` | 0x7C | `kenshi/RaceData.h` |
+| `RaceData::noHats` / `noShirts` / `noShoes` | 0x7E, 0x7F, 0x80 | `kenshi/RaceData.h` |
 | `Character::isCarryingSomething` | 0x348 | `kenshi/Character.h` |
 
-Lists already stored on the game (`getThings`, inventory sections, attackers, threats) are read in place. The plugin does not build its own `lektor` for the game to fill. That avoids leaking the buffer every tick and avoids calling a virtual destructor on a list this compiler laid out. `getCharactersWithinSphere` is not used. Its radius arguments are not documented, and the squad's own attacker and threat lists are the hostiles the fight is actually about.
+Lists already stored on the game (`getThings`, inventory sections, attackers, threats, the gamedata map, armour coverage) are read in place. The plugin does not build a new `lektor` for the game to fill on every query. Loot range uses one process-lifetime `lektor<RootObject*>` so `getObjectsWithinSphere` can reuse a single buffer. That buffer is not freed. `getCharactersWithinSphere` is not used. The squad's own attacker and threat lists are still the hostiles the fight is actually about.
+
+The always-loot menu walks `GameDataManager::_getAllData()` once and keeps the names until that map's size changes. Each row uses `GameData::name`, the title Kenshi shows. The `stringID` is stored in `mod-config.json` and is not used as the row label. If two different items share a title, those rows keep the title and add ` (1)`, ` (2)`, and so on, so the menu can tell them apart. The title stays first. A missing or unusable name is shown as "Unnamed item".
 
 `getOverallHealthRating()` is only stored as a tie-break. Its scale is not documented, so it is not used as a threshold. Near-death uses blood / `getMaxBlood()` and `isProbablyDying()`.
 
@@ -137,10 +169,21 @@ CI compiles the DLL and runs the config tests. It cannot start Kenshi. Check the
 6. After the fight, wait out the cooldown. The worst bleeder should be treated first. Take every first aid kit off the medic and leave extras on a pack animal. One spare should move to the medic, and the animal should keep a kit. A skeleton with a damaged limb should get a robotics kit, not a first aid kit, when robot sharing is on.
 7. Pause the game, or load a save, and confirm no new orders are logged until you are playing again.
 8. Set `"enabled": false`, save, and confirm orders stop without a restart. Set it back to true and confirm they resume.
+9. Put cooked food on a pack animal and let a human's hunger fall under 220. A piece should move to that human before they are eating raw meat. A skeleton in the same squad should not receive food. Raw meat on the pack should stay there.
+10. With the squad out of combat, drop a higher grade of the weapon a member already has equipped, inside the loot radius. It should replace that weapon. A different weapon type should not. An unarmed member should not be handed a weapon. Better armour for an empty or weaker slot should be equipped when the race can wear it.
+11. Add an item in the always-loot list (or tick it in Mod Config Menu) and leave that item on a corpse within range. It should be picked up. Gear at Standard or better that nobody equips should move onto a pack animal with free space.
+
+## Mod Config Menu
+
+MCM is optional. The export is `MCM_Describe`. If Mod Config Menu is not installed, nothing calls it and `mod-config.json` is the whole interface. If it is installed, the page is listed as **Kenshi Squad Manager**. The header `shared/ModConfigMenu.h` is the API v6 header from [xxxLEOPARDxxx/LEOPARD-Kenshi-Plugins](https://github.com/xxxLEOPARDxxx/LEOPARD-Kenshi-Plugins). That repository does not ship a license file for the header. The credit is in the header comment and here. This plugin does not link `ModConfigMenu.dll`.
+
+The page uses the v3 function rows, so values are not stored in an ini. Each change updates memory and is written to `mod-config.json`. v5 `defaultValue` supplies Reset. The plugin checks `api->version` before it calls v3, v5, or v6 pointers.
+
+The always-loot section needs API v6. It has a search box matched against the in-game title (not the string id), a "Whitelisted only" toggle, and Previous / Next buttons. The page line looks like `Page 1 / 42 (835 items)`. Sixteen titles are shown per page, in alphabetical order. Previous and Next also apply a search or filter you just typed, because the item rows are rebuilt when those buttons run. Ticking a row saves that item's `stringID` immediately. Reset on that page clears the checkboxes that are currently visible. It does not erase ids on other pages. Older MCM builds skip the item list and the ids can still be edited in the JSON file.
 
 ## Adding a module later
 
-Feeding and looting are not implemented. A new module is a class with `id()`, `onConfigLoaded()`, and `tick()`, registered next to combat and healing in `src/plugin.cpp`. `tick()` receives the snapshot of the current squad only. Add a section to `mod-config.json` and a settings struct in `src/config.h`. The loader already ignores unknown keys and only reads keys it knows, so a new section does not disturb combat or healing.
+A new module is a class with `id()`, `onConfigLoaded()`, and `tick()`, registered next to the others in `src/plugin.cpp`. `tick()` receives the snapshot of the current squad only. Add a section to `mod-config.json` and a settings struct in `src/config.h`. The loader ignores unknown keys and only reads keys it knows. The saver rewrites the whole file from the struct, so a new key also has to be written in `SaveConfigFile`.
 
 ## License
 

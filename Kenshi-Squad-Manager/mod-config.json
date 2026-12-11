@@ -1,5 +1,5 @@
 {
-    "_comment": "Kenshi Squad Manager phase 1. Edits apply on the next tick. Only the currently selected squad is automated.",
+    "_comment": "Kenshi Squad Manager. Edits apply on the next tick. Only the currently selected squad is automated. MCM writes this file.",
     "enabled": true,
     "debug_logging": false,
     "tick_interval_ms": 750,
@@ -26,5 +26,28 @@
         "min_aid_score": 0.01,
         "max_orders_per_tick": 3,
         "order_reissue_ms": 3000
+    },
+    "feeding": {
+        "_comment": "Hunger falls from 300 (full). Restock cooked food before the raw-meat line near 200. Skeletons and other races with no hunger are skipped. Raw meat is not handed out as cooked food.",
+        "enabled": true,
+        "hunger_threshold": 220,
+        "target_food_count": 2,
+        "pull_from_squad": true,
+        "pull_from_pack_animals": true,
+        "human_donor_reserve": 1,
+        "check_interval_ms": 2000
+    },
+    "looting": {
+        "_comment": "Runs only while the current squad is not in combat. min_stockpile_grade: 0 Prototype, 1 Shoddy, 2 Standard, 3 High, 4 Specialist, 5 Masterwork. always_loot_ids are GameData stringIDs. The Mod Config Menu shows the in-game item title for each id.",
+        "enabled": true,
+        "always_loot": true,
+        "auto_equip_weapons": true,
+        "auto_equip_armor": true,
+        "stockpile_to_pack_animals": true,
+        "stockpile_always_loot": true,
+        "min_stockpile_grade": 2,
+        "loot_radius_m": 30,
+        "check_interval_ms": 1500,
+        "always_loot_ids": []
     }
 }
