@@ -200,6 +200,41 @@ inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourc
     return TRANSFER_UNCHANGED;
 }
 
+// One inventory is measured two ways: the sum of stack quantities sitting in
+// its sections, and the game's countItems. Once the section walk has seen
+// this item on either side of the move, that walk is the count for both
+// sides. countItems can jump when a stack lands in a limited slot (a meat
+// pot) even though the sections did not gain those units. Falling back to
+// countItems only when the walk saw nothing keeps a container the walk
+// cannot see from looking empty.
+inline void CountSide(int beforeWalk, int afterWalk, int beforeGame, int afterGame, int* before, int* after)
+{
+    if (beforeWalk > 0 || afterWalk > 0)
+    {
+        *before = beforeWalk;
+        *after = afterWalk;
+    }
+    else
+    {
+        *before = beforeGame < 0 ? 0 : beforeGame;
+        *after = afterGame < 0 ? 0 : afterGame;
+    }
+}
+
+inline TransferBalance JudgeSettled(
+    int sourceBeforeWalk, int sourceAfterWalk, int sourceBeforeGame, int sourceAfterGame,
+    int destBeforeWalk, int destAfterWalk, int destBeforeGame, int destAfterGame,
+    int moved)
+{
+    int sourceBefore = 0;
+    int sourceAfter = 0;
+    int destBefore = 0;
+    int destAfter = 0;
+    CountSide(sourceBeforeWalk, sourceAfterWalk, sourceBeforeGame, sourceAfterGame, &sourceBefore, &sourceAfter);
+    CountSide(destBeforeWalk, destAfterWalk, destBeforeGame, destAfterGame, &destBefore, &destAfter);
+    return JudgeTransfer(sourceBefore, destBefore, sourceAfter, destAfter, moved);
+}
+
 // SPECIALIZED when a matching box can take the item.
 // NONE when a matching box exists but has no free space: general storage is
 // not a substitute for a full meat barrel. GENERAL only when nothing

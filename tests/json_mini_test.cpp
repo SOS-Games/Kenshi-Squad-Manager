@@ -314,6 +314,10 @@ void TestSquadRules()
     Expect(ksm::JudgeTransfer(25, 0, 25, 25, 25) == ksm::TRANSFER_CREATED, "a source that kept its stack while the destination gained one created items");
     Expect(ksm::JudgeTransfer(25, 0, 0, 25, 0) == ksm::TRANSFER_UNCHANGED, "a move of nothing is not a new item");
     Expect(ksm::JudgeTransfer(50, 0, 0, 50, 25) == ksm::TRANSFER_KEPT, "a repack that keeps the same total is not a new item");
+    Expect(ksm::JudgeSettled(25, 0, 25, 0, 0, 25, 0, 50, 25) == ksm::TRANSFER_KEPT, "a meat pot whose game count jumps still kept the stack the sections show");
+    Expect(ksm::JudgeSettled(25, 0, 25, 0, 0, 50, 0, 50, 25) == ksm::TRANSFER_CREATED, "section quantities that rose are a real duplicate");
+    Expect(ksm::JudgeSettled(0, 0, 25, 0, 0, 0, 0, 25, 25) == ksm::TRANSFER_KEPT, "a container the section walk cannot see uses the game count");
+    Expect(ksm::JudgeSettled(0, 0, 25, 0, 0, 0, 0, 50, 25) == ksm::TRANSFER_CREATED, "a game count that rose with no section walk is a real duplicate");
     Expect(ksm::ChooseStorage(true, true, true, false) == ksm::STORAGE_SPECIALIZED, "a matching box is used");
     Expect(ksm::ChooseStorage(true, false, true, true) == ksm::STORAGE_NONE, "a full matching box is not replaced by general storage");
     Expect(ksm::ChooseStorage(false, false, true, false) == ksm::STORAGE_NONE, "food does not fall back to general storage");

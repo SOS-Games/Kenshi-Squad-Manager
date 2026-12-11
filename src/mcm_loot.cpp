@@ -64,7 +64,9 @@ int g_selectedPick = -1;
 int g_width = 0;
 int g_height = 0;
 int g_catalogCount = -1;
-int g_raiseFrames = 0;
+int g_buildsThisOpen = 0;
+int g_rootGeneration = 0;
+char g_rootName[64] = "";
 int g_fillRetries = 0;
 bool g_frameHooked = false;
 bool g_filling = false;
@@ -73,8 +75,6 @@ bool g_dirty = false;
 int g_buildFailures = 0;
 int g_loggedSaved = -1;
 bool g_resetAvailableScroll = false;
-
-static const char* kLootRootName = "KenshiSquadManagerLootRoot";
 
 static const int kFallbackWidth = 520;
 static const int kFallbackHeight = 360;
@@ -197,6 +197,8 @@ MyGUI::Widget* FindNamed(const char* name)
     }
 }
 
+KSM_NOINLINE void SehDestroy(MyGUI::Widget* widget);
+
 void DestroyNamed(const char* name)
 {
     MyGUI::Widget* widget = FindNamed(name);
@@ -209,18 +211,35 @@ void DestroyNamed(const char* name)
     {
         return;
     }
-    try
+    SehDestroy(widget);
+}
+
+KSM_NOINLINE void SehDestroy(MyGUI::Widget* widget)
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (!gui || !widget)
+    {
+        return;
+    }
+#if defined(_MSC_VER)
+    __try
     {
         gui->destroyWidget(widget);
     }
-    catch (const std::exception& ex)
+    __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed: %s", ex.what() ? ex.what() : "exception");
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed.");
+    }
+#else
+    try
+    {
+        gui->destroyWidget(widget);
     }
     catch (...)
     {
         ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed.");
     }
+#endif
 }
 
 void ClearRows(std::vector<MyGUI::Button*>* rows, const char* listName)
@@ -233,14 +252,14 @@ void ClearRows(std::vector<MyGUI::Button*>* rows, const char* listName)
     // MCM destroys the custom-area children when the page hides. A cached
     // pointer is then dangling, and destroyWidget on it looks up an empty
     // name and crashes. Only destroy a row that is still registered.
-    if (!FindNamed(kLootRootName))
+    if (!g_rootName[0] || !FindNamed(g_rootName))
     {
         return;
     }
     for (int i = 0; i < count; ++i)
     {
-        char name[48];
-        sprintf(name, "KsmLoot_%s_%d", listName ? listName : "row", i);
+        char name[64];
+        sprintf(name, "KsmLoot%d_%s_%d", g_rootGeneration, listName ? listName : "row", i);
         DestroyNamed(name);
     }
 }
@@ -363,8 +382,8 @@ bool AddRow(MyGUI::ScrollView* view, std::vector<MyGUI::Button*>* rows, const ch
         width = 40;
     }
     int top = 4 + index * kRowStep;
-    char widgetName[48];
-    sprintf(widgetName, "KsmLoot_%s_%d", listName, index);
+    char widgetName[64];
+    sprintf(widgetName, "KsmLoot%d_%s_%d", g_rootGeneration, listName, index);
     MyGUI::Button* button = view->createWidget<MyGUI::Button>(
         "Kenshi_Button1Skin", 2, top, width, kRowHeight, MyGUI::Align::Default, widgetName);
     if (!button)
@@ -555,28 +574,93 @@ void OnRow(MyGUI::Widget* sender)
     }
 }
 
-void DestroyWidgets()
+void ForgetWidgets()
 {
+    // Drop the pointers and stop. MCM already destroys the custom-area
+    // children, and destroyWidget on a widget it removed crashes (0xC0000005).
     g_searchBox = 0;
     g_availableHeader = 0;
     g_selectedHeader = 0;
     g_available = 0;
     g_selected = 0;
+    g_root = 0;
+    g_rootName[0] = 0;
     g_availableRows.clear();
     g_selectedRows.clear();
     g_availableIds.clear();
     g_selectedIds.clear();
     g_availablePick = -1;
     g_selectedPick = -1;
-    // Drop the cached pointer before any destroy. MCM already destroys the
-    // custom-area children on hide, and destroyWidget on that pointer crashes.
-    g_root = 0;
-    if (!FindNamed(kLootRootName))
+}
+
+KSM_NOINLINE bool ParentAlive(MyGUI::Widget* parent)
+{
+    if (!parent)
     {
-        return;
+        return false;
     }
-    DestroyNamed(kLootRootName);
-    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: destroyed the page widgets.");
+#if defined(_MSC_VER)
+    __try
+    {
+        volatile int width = parent->getWidth();
+        volatile int height = parent->getHeight();
+        (void)width;
+        (void)height;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+#else
+    try
+    {
+        return parent->getWidth() >= 0 && parent->getHeight() >= 0;
+    }
+    catch (...)
+    {
+        return false;
+    }
+#endif
+}
+
+KSM_NOINLINE bool RootStillOnParent(MyGUI::Widget* root, MyGUI::Widget* parent)
+{
+    if (!root || !parent)
+    {
+        return false;
+    }
+#if defined(_MSC_VER)
+    __try
+    {
+        if (root->getParent() != parent)
+        {
+            return false;
+        }
+        if (root->getWidth() < 8 || root->getHeight() < 8)
+        {
+            return false;
+        }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+#else
+    try
+    {
+        if (root->getParent() != parent)
+        {
+            return false;
+        }
+        return root->getWidth() >= 8 && root->getHeight() >= 8;
+    }
+    catch (...)
+    {
+        return false;
+    }
+#endif
 }
 
 MyGUI::TextBox* MakeLabel(MyGUI::Widget* parent, int left, int top, int width, int height)
@@ -603,28 +687,6 @@ void MakeFrame(MyGUI::Widget* parent, int left, int top, int width, int height)
     if (border)
     {
         border->setNeedMouseFocus(false);
-    }
-}
-
-void RaiseOwnRoot()
-{
-    if (!g_root || !g_parent || g_root->getParent() != g_parent)
-    {
-        return;
-    }
-    try
-    {
-        g_root->detachFromWidget();
-        g_root->attachToWidget(g_parent);
-        g_root->setVisible(true);
-    }
-    catch (const std::exception& ex)
-    {
-        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not raise the page: %s", ex.what() ? ex.what() : "exception");
-    }
-    catch (...)
-    {
-        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not raise the page.");
     }
 }
 
@@ -670,9 +732,15 @@ void PrepareScroll(MyGUI::ScrollView* view)
 
 bool Build(MyGUI::Widget* parent)
 {
-    DestroyWidgets();
-    if (!parent)
+    MyGUI::Widget* live = g_rootName[0] ? FindNamed(g_rootName) : 0;
+    if (live && RootStillOnParent(live, parent))
     {
+        SehDestroy(live);
+    }
+    ForgetWidgets();
+    if (!ParentAlive(parent))
+    {
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: the menu pane is not usable, so the page was not rebuilt.");
         return false;
     }
     int width = parent->getWidth();
@@ -687,8 +755,14 @@ bool Build(MyGUI::Widget* parent)
         reason = "fixed fallback, parent was smaller than 80";
     }
 
+    g_rootGeneration += 1;
+    if (g_rootGeneration < 1)
+    {
+        g_rootGeneration = 1;
+    }
+    sprintf(g_rootName, "KenshiSquadManagerLootRoot%d", g_rootGeneration);
     g_root = parent->createWidget<MyGUI::Widget>(
-        "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch, kLootRootName);
+        "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch, g_rootName);
     if (!g_root)
     {
         ksm::Logf(ksm::LOG_ERROR, "Always-Loot: PanelEmpty root was not created (%s, %d x %d).", reason, width, height);
@@ -742,7 +816,7 @@ bool Build(MyGUI::Widget* parent)
     if (!g_searchBox || !g_available || !g_selected)
     {
         ksm::Logf(ksm::LOG_ERROR, "Always-Loot: a required widget was not created.");
-        DestroyWidgets();
+        ForgetWidgets();
         return false;
     }
 
@@ -763,36 +837,39 @@ bool Build(MyGUI::Widget* parent)
     g_height = height;
     g_catalogCount = -1;
     g_fillRetries = 0;
-    g_raiseFrames = 4;
     SafeFill();
-    RaiseOwnRoot();
     g_buildFailures = 0;
     return g_root != 0;
 }
 
 bool PageMissing()
 {
-    if (!g_root || !g_parent)
+    if (!ParentAlive(g_parent))
     {
         return true;
     }
-    if (g_root->getParent() != g_parent)
+    MyGUI::Widget* live = g_rootName[0] ? FindNamed(g_rootName) : 0;
+    if (live)
     {
-        return true;
+        return !RootStillOnParent(live, g_parent);
     }
-    if (g_root->getWidth() < 8 || g_root->getHeight() < 8)
-    {
-        return true;
-    }
-    return false;
+    return !RootStillOnParent(g_root, g_parent);
 }
 
 void TryBuild(const char* why)
 {
-    if (g_buildFailures >= kMaxBuildFailures)
+    if (g_buildFailures >= kMaxBuildFailures || g_buildsThisOpen >= kMaxBuildFailures)
     {
         return;
     }
+    if (!ParentAlive(g_parent))
+    {
+        ForgetWidgets();
+        g_parent = 0;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: the menu pane is gone. The page will be built when it is opened again.");
+        return;
+    }
+    g_buildsThisOpen += 1;
     ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: rebuilding (%s).", why ? why : "page missing");
     bool built = false;
     try
@@ -826,10 +903,18 @@ KSM_NOINLINE void OnFrameBody()
     }
     try
     {
+    if (!ParentAlive(g_parent))
+    {
+        ForgetWidgets();
+        g_parent = 0;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: the menu pane is gone. The page will be built when it is opened again.");
+        return;
+    }
     int width = g_parent->getWidth();
     int height = g_parent->getHeight();
     if (PageMissing())
     {
+        ForgetWidgets();
         TryBuild("root missing, tiny, or not on this parent");
         return;
     }
@@ -853,11 +938,6 @@ KSM_NOINLINE void OnFrameBody()
         }
         g_width = width;
         g_height = height;
-    }
-    if (g_raiseFrames > 0)
-    {
-        g_raiseFrames -= 1;
-        RaiseOwnRoot();
     }
     int catalogCount = 0;
     if (ksm::EnsureItemCatalog())
@@ -921,6 +1001,7 @@ KSM_NOINLINE void AttachBody(MyGUI::Widget* parent)
 {
     g_parent = parent;
     g_buildFailures = 0;
+    g_buildsThisOpen = 0;
     g_closing = false;
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui && !g_frameHooked)
@@ -947,7 +1028,7 @@ KSM_NOINLINE void DetachBody()
 {
     g_closing = true;
     ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: page hidden.");
-    DestroyWidgets();
+    ForgetWidgets();
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui && g_frameHooked)
     {
@@ -958,11 +1039,11 @@ KSM_NOINLINE void DetachBody()
     g_width = 0;
     g_height = 0;
     g_catalogCount = -1;
-    g_raiseFrames = 0;
     g_fillRetries = 0;
     g_dirty = false;
     g_filling = false;
     g_closing = false;
+    g_buildsThisOpen = 0;
 }
 
 KSM_NOINLINE void __cdecl Detach(void*)

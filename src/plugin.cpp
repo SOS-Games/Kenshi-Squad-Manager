@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -30,6 +31,7 @@ char g_configPath[MAX_PATH];
 PluginConfig g_config;
 bool g_haveConfig = false;
 bool g_allowEmptyWhitelist = false;
+std::vector<std::string> g_keptWhitelist;
 long long g_configStamp = -1;
 unsigned int g_lastTickMs = 0;
 int g_lastSquadCount = -1;
@@ -73,9 +75,20 @@ void RememberConfigPath(HMODULE module)
     memcpy(g_configPath + lastSlash + 1, fileName, (size_t)nameLength + 1);
 }
 
-void ApplyLoadedConfig(const PluginConfig& config)
+void ApplyLoadedConfig(PluginConfig config)
 {
+    if (!g_allowEmptyWhitelist && config.looting.alwaysLootIds.empty() && g_haveConfig && !g_config.looting.alwaysLootIds.empty())
+    {
+        config.looting.alwaysLootIds = g_config.looting.alwaysLootIds;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: kept %d saved ids. A settings load listed none.", (int)config.looting.alwaysLootIds.size());
+    }
+    else if (!g_allowEmptyWhitelist && config.looting.alwaysLootIds.empty() && !g_keptWhitelist.empty())
+    {
+        config.looting.alwaysLootIds = g_keptWhitelist;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: kept %d saved ids. A settings load listed none.", (int)config.looting.alwaysLootIds.size());
+    }
     g_config = config;
+    g_keptWhitelist = g_config.looting.alwaysLootIds;
     g_haveConfig = true;
     ksm::SetDebugLogging(g_config.debugLogging);
     for (int i = 0; i < kModuleCount; ++i)
@@ -91,6 +104,9 @@ void ApplyLoadedConfig(const PluginConfig& config)
         g_config.looting.enabled ? 1 : 0,
         g_config.unload.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
+    ksm::Logf(ksm::LOG_INFO, "Always-Loot: loaded %d saved items from %s.",
+        (int)g_config.looting.alwaysLootIds.size(),
+        g_configPath[0] ? g_configPath : "(no path)");
     if (g_config.migratedDebug && g_configPath[0])
     {
         g_config.settingsVersion = 1;
@@ -260,14 +276,27 @@ void CommitLiveConfig()
     }
     // Opening the always-loot page before the item list is ready must not
     // write an empty selection over ids that are already in the file.
-    if (!g_allowEmptyWhitelist && g_config.looting.alwaysLootIds.empty() && g_configPath[0])
+    if (!g_allowEmptyWhitelist && g_config.looting.alwaysLootIds.empty())
     {
-        PluginConfig disk;
-        const char* error = 0;
-        if (LoadConfigFile(g_configPath, &disk, &error) && !disk.looting.alwaysLootIds.empty())
+        bool restored = false;
+        if (g_configPath[0])
         {
-            g_config.looting.alwaysLootIds = disk.looting.alwaysLootIds;
-            Logf(LOG_DEBUG, "Kept saved always-loot ids. An empty list was not written over them.");
+            PluginConfig disk;
+            const char* error = 0;
+            if (LoadConfigFile(g_configPath, &disk, &error) && !disk.looting.alwaysLootIds.empty())
+            {
+                g_config.looting.alwaysLootIds = disk.looting.alwaysLootIds;
+                restored = true;
+            }
+        }
+        if (!restored && !g_keptWhitelist.empty())
+        {
+            g_config.looting.alwaysLootIds = g_keptWhitelist;
+            restored = true;
+        }
+        if (restored)
+        {
+            Logf(LOG_DEBUG, "Always-Loot: kept %d saved ids. An empty list was not written over them.", (int)g_config.looting.alwaysLootIds.size());
         }
     }
     NormalizeConfig(&g_config);
@@ -275,6 +304,11 @@ void CommitLiveConfig()
     {
         Logf(LOG_ERROR, "Could not write mod-config.json.");
     }
+    else
+    {
+        g_keptWhitelist = g_config.looting.alwaysLootIds;
+    }
+    g_allowEmptyWhitelist = false;
     long long stamp = 0;
     bool exists = false;
     if (ConfigStamp(g_configPath, &stamp, &exists))
@@ -302,7 +336,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.4 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.5 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");
