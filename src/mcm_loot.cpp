@@ -8,6 +8,7 @@
 #include "runtime.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
@@ -17,34 +18,57 @@
 #include <mygui/MyGUI_Button.h>
 #include <mygui/MyGUI_EditBox.h>
 #include <mygui/MyGUI_Gui.h>
-#include <mygui/MyGUI_ListBox.h>
+#include <mygui/MyGUI_ScrollView.h>
 #include <mygui/MyGUI_TextBox.h>
 
-// Second MCM page. The item picker lives here so the main settings page
-// stays a normal list of options. MCM v4 gives this page a custom area;
-// older builds get a note and the ids stay in mod-config.json.
+// Second MCM page. Kenshi's theme has no working stock "ListBox" (its item
+// subwidgets come out at zero height, which is the blank list in the
+// screenshot). Rows are Kenshi_Button1Skin buttons in a Kenshi_ScrollViewEmpty,
+// the same arrangement Mod Config Menu uses for its own mod list. The custom
+// area is a transparent PanelEmpty, so this page paints its own backdrop.
 
 namespace
 {
 
 static const int kVisibleCap = 400;
+static const int kRowStep = 28;
+static const int kRowHeight = 24;
 
 MyGUI::Widget* g_parent = 0;
 MyGUI::Widget* g_root = 0;
 MyGUI::EditBox* g_searchBox = 0;
 MyGUI::TextBox* g_availableHeader = 0;
 MyGUI::TextBox* g_selectedHeader = 0;
-MyGUI::ListBox* g_available = 0;
-MyGUI::ListBox* g_selected = 0;
+MyGUI::ScrollView* g_available = 0;
+MyGUI::ScrollView* g_selected = 0;
+std::vector<MyGUI::Button*> g_availableRows;
+std::vector<MyGUI::Button*> g_selectedRows;
 std::vector<std::string> g_availableIds;
 std::vector<std::string> g_selectedIds;
 std::string g_search;
+int g_availablePick = -1;
+int g_selectedPick = -1;
 int g_width = 0;
 int g_height = 0;
 bool g_frameHooked = false;
 bool g_filling = false;
 bool g_closing = false;
 bool g_dirty = false;
+
+MyGUI::Colour Ink()
+{
+    return MyGUI::Colour(0.93f, 0.86f, 0.62f);
+}
+
+MyGUI::Colour TitleInk()
+{
+    return MyGUI::Colour(0.96f, 0.91f, 0.72f);
+}
+
+MyGUI::Colour PickInk()
+{
+    return MyGUI::Colour(1.0f, 0.97f, 0.82f);
+}
 
 char Fold(char c)
 {
@@ -134,12 +158,63 @@ void SetCaption(MyGUI::TextBox* box, const char* text)
     }
 }
 
-void ClearList(MyGUI::ListBox* list)
+void ClearRows(std::vector<MyGUI::Button*>* rows)
 {
-    if (list)
+    if (!rows)
     {
-        list->removeAllItems();
+        return;
     }
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    for (size_t i = rows->size(); i > 0; --i)
+    {
+        MyGUI::Button* button = (*rows)[i - 1];
+        if (button && gui)
+        {
+            gui->destroyWidget(button);
+        }
+    }
+    rows->clear();
+}
+
+void PaintRows(const std::vector<MyGUI::Button*>& rows, int selected)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        MyGUI::Button* button = rows[i];
+        if (!button)
+        {
+            continue;
+        }
+        bool on = (int)i == selected;
+        button->setStateSelected(on);
+        button->setTextColour(on ? PickInk() : Ink());
+    }
+}
+
+void OnRow(MyGUI::Widget* sender);
+
+void FinishCanvas(MyGUI::ScrollView* view, int rowCount)
+{
+    if (!view)
+    {
+        return;
+    }
+    int width = view->getWidth();
+    if (width < 40)
+    {
+        width = 40;
+    }
+    int height = 8 + rowCount * kRowStep;
+    int viewH = view->getViewCoord().height;
+    if (viewH < 1)
+    {
+        viewH = view->getHeight();
+    }
+    if (height < viewH)
+    {
+        height = viewH;
+    }
+    view->setCanvasSize(width, height);
 }
 
 bool AddId(const std::string& id)
@@ -215,6 +290,44 @@ void LookupTitle(const std::string& id, std::string* title, std::string* label)
     *label = "Not loaded";
 }
 
+bool AddRow(MyGUI::ScrollView* view, std::vector<MyGUI::Button*>* rows, const char* listName, const char* label)
+{
+    if (!view || !rows || !listName || !label || !label[0])
+    {
+        return false;
+    }
+    int index = (int)rows->size();
+    int width = view->getWidth();
+    if (width > 28)
+    {
+        width -= 22;
+    }
+    if (width < 40)
+    {
+        width = 40;
+    }
+    int top = 4 + index * kRowStep;
+    MyGUI::Button* button = view->createWidget<MyGUI::Button>(
+        "Kenshi_Button1Skin", 2, top, width, kRowHeight, MyGUI::Align::Default);
+    if (!button)
+    {
+        return false;
+    }
+    button->setCaption(label);
+    button->setFontName("Kenshi_PaintedTextFont_Medium");
+    button->setTextColour(Ink());
+    button->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
+    button->setNeedKeyFocus(false);
+    char indexText[16];
+    sprintf(indexText, "%d", index);
+    button->setUserString("ksm_row", "1");
+    button->setUserString("ksm_list", listName);
+    button->setUserString("ksm_index", indexText);
+    button->eventMouseButtonClick += MyGUI::newDelegate(OnRow);
+    rows->push_back(button);
+    return true;
+}
+
 void FillLists()
 {
     if (g_closing || !g_available || !g_selected)
@@ -222,12 +335,14 @@ void FillLists()
         return;
     }
     g_filling = true;
+    g_availablePick = -1;
+    g_selectedPick = -1;
     bool loaded = ksm::EnsureItemCatalog();
     int catalogCount = loaded ? ksm::CatalogSize() : 0;
     PluginConfig* config = ksm::LiveConfig();
 
     g_availableIds.clear();
-    ClearList(g_available);
+    ClearRows(&g_availableRows);
     int matched = 0;
     int shown = 0;
     for (int i = 0; i < catalogCount; ++i)
@@ -251,14 +366,14 @@ void FillLists()
             continue;
         }
         const char* label = (entry.label && entry.label[0]) ? entry.label : entry.title;
-        if (!label || !label[0])
+        if (!AddRow(g_available, &g_availableRows, "available", label))
         {
             continue;
         }
-        g_available->addItem(label);
         g_availableIds.push_back(entry.id);
         shown += 1;
     }
+    FinishCanvas(g_available, shown);
 
     char line[128];
     if (!loaded || catalogCount <= 0)
@@ -290,13 +405,19 @@ void FillLists()
     std::sort(rows.begin(), rows.end(), SelectedLess);
 
     g_selectedIds.clear();
-    ClearList(g_selected);
+    ClearRows(&g_selectedRows);
+    int selectedShown = 0;
     for (size_t i = 0; i < rows.size(); ++i)
     {
         const char* label = rows[i].label.empty() ? "Not loaded" : rows[i].label.c_str();
-        g_selected->addItem(label);
+        if (!AddRow(g_selected, &g_selectedRows, "selected", label))
+        {
+            continue;
+        }
         g_selectedIds.push_back(rows[i].id);
+        selectedShown += 1;
     }
+    FinishCanvas(g_selected, selectedShown);
     sprintf(line, "All selected items (%d)", (int)rows.size());
     SetCaption(g_selectedHeader, line);
     g_filling = false;
@@ -312,68 +433,59 @@ void OnSearch(MyGUI::EditBox* box)
     FillLists();
 }
 
-void OnAvailableActivate(MyGUI::ListBox*, size_t index)
-{
-    if (g_filling || g_closing || index == MyGUI::ITEM_NONE || index >= g_availableIds.size())
-    {
-        return;
-    }
-    std::string id = g_availableIds[index];
-    if (AddId(id))
-    {
-        g_dirty = true;
-    }
-}
-
-void OnSelectedActivate(MyGUI::ListBox*, size_t index)
-{
-    if (g_filling || g_closing || index == MyGUI::ITEM_NONE || index >= g_selectedIds.size())
-    {
-        return;
-    }
-    std::string id = g_selectedIds[index];
-    if (RemoveId(id))
-    {
-        g_dirty = true;
-    }
-}
-
 void OnAdd(MyGUI::Widget*)
 {
-    if (g_closing || !g_available)
+    if (g_closing || g_availablePick < 0 || g_availablePick >= (int)g_availableIds.size())
     {
         return;
     }
-    size_t index = g_available->getIndexSelected();
-    if (index == MyGUI::ITEM_NONE || index >= g_availableIds.size())
-    {
-        return;
-    }
-    std::string id = g_availableIds[index];
+    std::string id = g_availableIds[g_availablePick];
     if (AddId(id))
     {
-        g_dirty = false;
-        FillLists();
+        g_availablePick = -1;
+        g_dirty = true;
     }
 }
 
 void OnRemove(MyGUI::Widget*)
 {
-    if (g_closing || !g_selected)
+    if (g_closing || g_selectedPick < 0 || g_selectedPick >= (int)g_selectedIds.size())
     {
         return;
     }
-    size_t index = g_selected->getIndexSelected();
-    if (index == MyGUI::ITEM_NONE || index >= g_selectedIds.size())
-    {
-        return;
-    }
-    std::string id = g_selectedIds[index];
+    std::string id = g_selectedIds[g_selectedPick];
     if (RemoveId(id))
     {
-        g_dirty = false;
-        FillLists();
+        g_selectedPick = -1;
+        g_dirty = true;
     }
+}
+
+void OnRow(MyGUI::Widget* sender)
+{
+    if (g_filling || g_closing || !sender)
+    {
+        return;
+    }
+    const std::string& list = sender->getUserString("ksm_list");
+    int index = atoi(sender->getUserString("ksm_index").c_str());
+    bool available = list == "available";
+    int* pick = available ? &g_availablePick : &g_selectedPick;
+    std::vector<MyGUI::Button*>& rows = available ? g_availableRows : g_selectedRows;
+    if (*pick == index)
+    {
+        if (available)
+        {
+            OnAdd(0);
+        }
+        else
+        {
+            OnRemove(0);
+        }
+        return;
+    }
+    *pick = index;
+    PaintRows(rows, index);
 }
 
 void DestroyWidgets()
@@ -383,8 +495,12 @@ void DestroyWidgets()
     g_selectedHeader = 0;
     g_available = 0;
     g_selected = 0;
+    g_availableRows.clear();
+    g_selectedRows.clear();
     g_availableIds.clear();
     g_selectedIds.clear();
+    g_availablePick = -1;
+    g_selectedPick = -1;
     if (g_root && MyGUI::Gui::getInstancePtr())
     {
         MyGUI::Gui::getInstancePtr()->destroyWidget(g_root);
@@ -399,9 +515,61 @@ MyGUI::TextBox* MakeLabel(MyGUI::Widget* parent, int left, int top, int width, i
     if (label)
     {
         label->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
+        label->setFontName("Kenshi_PaintedTextFont_Medium");
+        label->setTextColour(TitleInk());
         label->setNeedMouseFocus(false);
     }
     return label;
+}
+
+void MakeFrame(MyGUI::Widget* parent, int left, int top, int width, int height)
+{
+    MyGUI::Widget* border = parent->createWidget<MyGUI::Widget>(
+        "WhiteSkin", left, top, width, height, MyGUI::Align::Default);
+    if (border)
+    {
+        border->setColour(MyGUI::Colour(0.45f, 0.36f, 0.24f));
+        border->setNeedMouseFocus(false);
+    }
+    int innerW = width - 4;
+    int innerH = height - 4;
+    if (innerW < 1)
+    {
+        innerW = 1;
+    }
+    if (innerH < 1)
+    {
+        innerH = 1;
+    }
+    MyGUI::Widget* well = parent->createWidget<MyGUI::Widget>(
+        "WhiteSkin", left + 2, top + 2, innerW, innerH, MyGUI::Align::Default);
+    if (well)
+    {
+        well->setColour(MyGUI::Colour(0.07f, 0.06f, 0.05f));
+        well->setNeedMouseFocus(false);
+    }
+}
+
+void PrepareScroll(MyGUI::ScrollView* view)
+{
+    if (!view)
+    {
+        return;
+    }
+    view->setVisibleHScroll(false);
+    view->setVisibleVScroll(true);
+    view->setCanvasAlign(MyGUI::Align::Left | MyGUI::Align::Top);
+    int width = view->getWidth();
+    int height = view->getHeight();
+    if (width < 40)
+    {
+        width = 40;
+    }
+    if (height < 40)
+    {
+        height = 40;
+    }
+    view->setCanvasSize(width, height);
 }
 
 void Build(MyGUI::Widget* parent)
@@ -425,6 +593,14 @@ void Build(MyGUI::Widget* parent)
     if (!g_root)
     {
         return;
+    }
+
+    MyGUI::Widget* backdrop = g_root->createWidget<MyGUI::Widget>(
+        "WhiteSkin", 0, 0, width, height, MyGUI::Align::Stretch);
+    if (backdrop)
+    {
+        backdrop->setColour(MyGUI::Colour(0.11f, 0.09f, 0.08f));
+        backdrop->setNeedMouseFocus(true);
     }
 
     int pad = 8;
@@ -453,10 +629,24 @@ void Build(MyGUI::Widget* parent)
         "Kenshi_EditBox", pad + searchLabelW, pad, innerW - searchLabelW, searchH, MyGUI::Align::Default);
     g_availableHeader = MakeLabel(g_root, pad, pad + searchH + 4, colW, labelH);
     g_selectedHeader = MakeLabel(g_root, rightX, pad + searchH + 4, colW, labelH);
-    g_available = g_root->createWidget<MyGUI::ListBox>(
-        "ListBox", pad, listTop, colW, listH, MyGUI::Align::Default);
-    g_selected = g_root->createWidget<MyGUI::ListBox>(
-        "ListBox", rightX, listTop, colW, listH, MyGUI::Align::Default);
+
+    MakeFrame(g_root, pad, listTop, colW, listH);
+    MakeFrame(g_root, rightX, listTop, colW, listH);
+    int scrollW = colW - 4;
+    int scrollH = listH - 4;
+    if (scrollW < 8)
+    {
+        scrollW = 8;
+    }
+    if (scrollH < 8)
+    {
+        scrollH = 8;
+    }
+    g_available = g_root->createWidget<MyGUI::ScrollView>(
+        "Kenshi_ScrollViewEmpty", pad + 2, listTop + 2, scrollW, scrollH, MyGUI::Align::Default);
+    g_selected = g_root->createWidget<MyGUI::ScrollView>(
+        "Kenshi_ScrollViewEmpty", rightX + 2, listTop + 2, scrollW, scrollH, MyGUI::Align::Default);
+
     MyGUI::Button* add = g_root->createWidget<MyGUI::Button>(
         "Kenshi_Button1Skin", pad, listTop + listH + gap, colW, buttonH, MyGUI::Align::Default);
     MyGUI::Button* remove = g_root->createWidget<MyGUI::Button>(
@@ -468,16 +658,21 @@ void Build(MyGUI::Widget* parent)
         return;
     }
 
-    g_available->setScrollVisible(true);
-    g_selected->setScrollVisible(true);
+    if (g_searchBox)
+    {
+        g_searchBox->setFontName("Kenshi_PaintedTextFont_Medium");
+        g_searchBox->setTextColour(Ink());
+    }
+    PrepareScroll(g_available);
+    PrepareScroll(g_selected);
     add->setCaption("Add");
     remove->setCaption("Remove");
+    add->setFontName("Kenshi_PaintedTextFont_Medium");
+    remove->setFontName("Kenshi_PaintedTextFont_Medium");
+    add->setTextColour(Ink());
+    remove->setTextColour(Ink());
 
     g_searchBox->eventEditTextChange += MyGUI::newDelegate(OnSearch);
-    g_available->eventListMouseItemActivate += MyGUI::newDelegate(OnAvailableActivate);
-    g_available->eventListSelectAccept += MyGUI::newDelegate(OnAvailableActivate);
-    g_selected->eventListMouseItemActivate += MyGUI::newDelegate(OnSelectedActivate);
-    g_selected->eventListSelectAccept += MyGUI::newDelegate(OnSelectedActivate);
     add->eventMouseButtonClick += MyGUI::newDelegate(OnAdd);
     remove->eventMouseButtonClick += MyGUI::newDelegate(OnRemove);
 

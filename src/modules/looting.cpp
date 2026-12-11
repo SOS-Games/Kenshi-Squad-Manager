@@ -9,6 +9,7 @@
 #include "log.h"
 #include "offsets.h"
 #include "squad.h"
+#include "squad_rules.h"
 
 #include <stdio.h>
 
@@ -74,7 +75,7 @@ const char* ItemStringId(Item* item)
     {
         return 0;
     }
-    GameData* data = item->_NV_getGameData();
+    GameData* data = item->getGameData();
     if (!data)
     {
         return 0;
@@ -116,7 +117,7 @@ void CollectHeld(Item* item, Inventory* holder, void* user)
     {
         return;
     }
-    if (scan->unequippedOnly && ksm::ReadU8(item, ksm::kItemEquipped) != 0)
+    if (scan->unequippedOnly && (ksm::ReadU8(item, ksm::kItemEquipped) != 0 || ksm::ItemIsWorn(scan->owner, item)))
     {
         return;
     }
@@ -166,7 +167,7 @@ float WornArmorScore(Character* who, int slot)
     {
         return -1.0f;
     }
-    Inventory* inv = who->_NV_getInventory();
+    Inventory* inv = who->getInventory();
     if (!inv)
     {
         return -1.0f;
@@ -182,13 +183,18 @@ float WornArmorScore(Character* who, int slot)
     {
         return -1.0f;
     }
+    bool equippedSection = ksm::ReadU8(section, ksm::kSectionEquip) != 0;
     float worn = -1.0f;
     for (int y = 0; y < height; ++y)
     {
         for (int x = 0; x < width; ++x)
         {
             Item* owned = section->getItemAt(x, y);
-            if (!owned || ksm::ReadU8(owned, ksm::kItemEquipped) == 0)
+            if (!owned)
+            {
+                continue;
+            }
+            if (ksm::ReadU8(owned, ksm::kItemEquipped) == 0 && !equippedSection)
             {
                 continue;
             }
@@ -228,11 +234,11 @@ Character* BestArmorUser(const SquadSnapshot& squad, Item* item)
             continue;
         }
         float worn = WornArmorScore(who, slot);
-        float gain = candidate - (worn < 0.0f ? 0.0f : worn);
-        if (gain <= 0.0f)
+        if (!ksm::ArmorIsUpgrade(worn, candidate))
         {
             continue;
         }
+        float gain = candidate - (worn < 0.0f ? 0.0f : worn);
         if (!best || gain > bestGain)
         {
             best = who;
@@ -284,7 +290,25 @@ Character* AnyWithRoom(const SquadSnapshot& squad, Item* item)
     return 0;
 }
 
-bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character* to, bool equip, int* budget)
+bool SendGear(Character* current, Item* item, Character* sink)
+{
+    if (!current || !sink || !item || current == sink || !sink->isValid())
+    {
+        return false;
+    }
+    if (!ksm::HasRoomFor(sink, item))
+    {
+        return false;
+    }
+    Inventory* holder = ksm::InventoryHolding(current, item);
+    if (!holder)
+    {
+        return false;
+    }
+    return ksm::MoveItem(current, holder, item, sink, 1) != 0;
+}
+
+bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character* to, bool equip, Character* parkDisplaced, int* budget)
 {
     if (!to || !item || !budget || *budget <= 0)
     {
@@ -310,7 +334,53 @@ bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character
     }
     if (equip)
     {
-        ksm::EquipOwnedItem(to, placed);
+        Item* displaced = 0;
+        bool equipped = ksm::EquipOwnedItem(to, placed, &displaced);
+        if (!ksm::KeepGearAfterTransfer(true, equipped))
+        {
+            Character* sink = 0;
+            if (from && from != to)
+            {
+                sink = from;
+            }
+            else if (!from && parkDisplaced && parkDisplaced != to)
+            {
+                sink = parkDisplaced;
+            }
+            if (sink && SendGear(to, placed, sink))
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Gear did not equip. It was put back so it is not hoarded.");
+            }
+            else if (sink)
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Gear did not equip, and it could not be returned.");
+            }
+            else
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Gear did not equip. It is still in inventory.");
+            }
+            return false;
+        }
+        if (displaced)
+        {
+            bool returned = false;
+            if (parkDisplaced && parkDisplaced != to)
+            {
+                returned = SendGear(to, displaced, parkDisplaced);
+            }
+            if (!returned && from && from != to && from != parkDisplaced)
+            {
+                returned = SendGear(to, displaced, from);
+            }
+            if (returned)
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Returned the replaced piece so it is not left in inventory.");
+            }
+            else
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "The replaced piece is loose in inventory. No room to return it.");
+            }
+        }
     }
     *budget -= 1;
     return true;
@@ -389,6 +459,64 @@ void NoteLowGrade(PassLog* log, int level, int minGrade)
     }
     ksm::Logf(ksm::LOG_DEBUG, "%s", line);
     log->left -= 1;
+}
+
+struct PendingWant
+{
+    Character* who;
+    int armorSlot;
+    bool foundWeapon;
+    bool foundArmor;
+};
+
+void PendingVisit(Item* item, Inventory*, void* user)
+{
+    PendingWant* want = static_cast<PendingWant*>(user);
+    if (!want || !item || ksm::ItemIsWorn(want->who, item))
+    {
+        return;
+    }
+    if (!want->foundWeapon && ksm::IsWeaponItem(item) && ksm::IsStrictlyBetterWeapon(want->who, item))
+    {
+        want->foundWeapon = true;
+    }
+    if (!want->foundArmor && want->armorSlot >= 0 && ksm::IsArmorItem(item) && ksm::ArmorSlot(item) == want->armorSlot)
+    {
+        if (ksm::ArmorIsUpgrade(WornArmorScore(want->who, want->armorSlot), ksm::ArmorScore(item)))
+        {
+            want->foundArmor = true;
+        }
+    }
+}
+
+bool HasPendingWeapon(Character* who)
+{
+    if (!who)
+    {
+        return false;
+    }
+    PendingWant want;
+    want.who = who;
+    want.armorSlot = -1;
+    want.foundWeapon = false;
+    want.foundArmor = false;
+    ksm::VisitCharacterItems(who, &PendingVisit, &want);
+    return want.foundWeapon;
+}
+
+bool HasPendingArmor(Character* who, int slot)
+{
+    if (!who || slot < 0)
+    {
+        return false;
+    }
+    PendingWant want;
+    want.who = who;
+    want.armorSlot = slot;
+    want.foundWeapon = false;
+    want.foundArmor = false;
+    ksm::VisitCharacterItems(who, &PendingVisit, &want);
+    return want.foundArmor;
 }
 
 }
@@ -510,7 +638,7 @@ void LootingModule::tick(const TickContext& ctx)
                     Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item)) ? BestArmorUser(squad, item) : 0;
                     if (weaponUser)
                     {
-                        if (GiveAndMaybeEquip(body, scan.items[n].holder, item, weaponUser, true, &budget))
+                        if (GiveAndMaybeEquip(body, scan.items[n].holder, item, weaponUser, true, PackWithRoom(squad, item), &budget))
                         {
                             ksm::Logf(ksm::LOG_DEBUG, "Equipped a higher-grade weapon of the same type.");
                         }
@@ -522,7 +650,7 @@ void LootingModule::tick(const TickContext& ctx)
                     }
                     if (armorUser)
                     {
-                        if (GiveAndMaybeEquip(body, scan.items[n].holder, item, armorUser, true, &budget))
+                        if (GiveAndMaybeEquip(body, scan.items[n].holder, item, armorUser, true, PackWithRoom(squad, item), &budget))
                         {
                             ksm::Logf(ksm::LOG_DEBUG, "Equipped higher-coverage armour.");
                         }
@@ -554,7 +682,7 @@ void LootingModule::tick(const TickContext& ctx)
                         NoteSkip(&skips, "No squad member or pack animal has room for this item.");
                         continue;
                     }
-                    if (GiveAndMaybeEquip(body, scan.items[n].holder, item, dest, false, &budget))
+                    if (GiveAndMaybeEquip(body, scan.items[n].holder, item, dest, false, 0, &budget))
                     {
                         ksm::Logf(ksm::LOG_DEBUG, "Looted an item onto the squad.");
                     }
@@ -588,12 +716,12 @@ void LootingModule::tick(const TickContext& ctx)
                 Character* armorUser = (settings.autoEquipArmor && ksm::IsArmorItem(item)) ? BestArmorUser(squad, item) : 0;
                 if (weaponUser)
                 {
-                    GiveAndMaybeEquip(0, 0, item, weaponUser, true, &budget);
+                    GiveAndMaybeEquip(0, 0, item, weaponUser, true, PackWithRoom(squad, item), &budget);
                     continue;
                 }
                 if (armorUser)
                 {
-                    GiveAndMaybeEquip(0, 0, item, armorUser, true, &budget);
+                    GiveAndMaybeEquip(0, 0, item, armorUser, true, PackWithRoom(squad, item), &budget);
                     continue;
                 }
                 if (!IsWhitelisted(item, settings) && !ShouldStockpile(item, settings))
@@ -605,7 +733,7 @@ void LootingModule::tick(const TickContext& ctx)
                 {
                     dest = AnyWithRoom(squad, item);
                 }
-                GiveAndMaybeEquip(0, 0, item, dest, false, &budget);
+                GiveAndMaybeEquip(0, 0, item, dest, false, 0, &budget);
             }
         }
         scanCursor_ = (scanCursor_ + (scanned > 0 ? scanned : 1)) % squad.memberCount;
@@ -638,9 +766,19 @@ void LootingModule::tick(const TickContext& ctx)
                 {
                     dest = BestWeaponUser(squad, item);
                 }
-                if (dest && GiveAndMaybeEquip(who, scan.items[n].holder, item, dest, true, &budget))
+                if (dest && dest != who && HasPendingWeapon(dest))
+                {
+                    ksm::Logf(ksm::LOG_DEBUG, "Left a weapon where it is. That member already has an unequipped upgrade.");
+                    continue;
+                }
+                Character* park = (who == dest) ? PackWithRoom(squad, item) : who;
+                if (dest && GiveAndMaybeEquip(who, scan.items[n].holder, item, dest, true, park, &budget))
                 {
                     ksm::Logf(ksm::LOG_DEBUG, "Equipped a higher-grade weapon of the same type.");
+                }
+                else if (dest && dest != who)
+                {
+                    break;
                 }
                 if (dest)
                 {
@@ -650,9 +788,21 @@ void LootingModule::tick(const TickContext& ctx)
             if (settings.autoEquipArmor && ksm::IsArmorItem(item))
             {
                 Character* dest = BestArmorUser(squad, item);
-                if (dest && GiveAndMaybeEquip(who, scan.items[n].holder, item, dest, true, &budget))
+                if (dest && dest != who && HasPendingArmor(dest, ksm::ArmorSlot(item)))
                 {
-                    ksm::Logf(ksm::LOG_DEBUG, "Equipped higher-coverage armour.");
+                    ksm::Logf(ksm::LOG_DEBUG, "Left armour where it is. That member already has an unequipped upgrade.");
+                }
+                else
+                {
+                    Character* park = (who == dest) ? PackWithRoom(squad, item) : who;
+                    if (dest && GiveAndMaybeEquip(who, scan.items[n].holder, item, dest, true, park, &budget))
+                    {
+                        ksm::Logf(ksm::LOG_DEBUG, "Equipped higher-coverage armour.");
+                    }
+                    else if (dest && dest != who)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -687,7 +837,7 @@ void LootingModule::tick(const TickContext& ctx)
             {
                 continue;
             }
-            if (GiveAndMaybeEquip(who, scan.items[n].holder, item, pack, false, &budget))
+            if (GiveAndMaybeEquip(who, scan.items[n].holder, item, pack, false, 0, &budget))
             {
                 ksm::Logf(ksm::LOG_DEBUG, "Moved spare gear onto a pack animal.");
             }
