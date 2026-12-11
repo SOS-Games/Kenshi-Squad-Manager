@@ -1,5 +1,10 @@
 #include "msvc_compat.h"
 
+// Building.h pulls in boost/thread for a member type. That header emits a
+// linker request for libboost_thread, which this plugin does not ship.
+// The type is only parsed so the class layout matches. No Boost library is called.
+#define BOOST_ALL_NO_LIB
+
 #include "modules/unload.h"
 
 #include "config.h"
