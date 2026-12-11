@@ -81,6 +81,12 @@ struct PluginConfig
 {
     bool enabled;
     bool debugLogging;
+    // Written as settings_version. Absent on 0.2.2 files, which saved
+    // debug_logging false because that was the default.
+    int settingsVersion;
+    // True only for this load, when debug was turned on from that old default.
+    // Not written to the file.
+    bool migratedDebug;
     int tickIntervalMs;
     CombatSettings combat;
     HealingSettings healing;

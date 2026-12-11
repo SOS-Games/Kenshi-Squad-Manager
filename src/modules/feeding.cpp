@@ -107,6 +107,11 @@ void FeedingModule::tick(const TickContext& ctx)
         return;
     }
     lastCheckMs_ = ctx.nowMs;
+    if (ksm::TransfersHalted(ksm::XFER_FEED))
+    {
+        return;
+    }
+    ksm::ResetTransferLog(ksm::XFER_FEED);
 
     const SquadSnapshot& squad = *ctx.squad;
     int order[kMaxSquadMembers];
@@ -150,7 +155,7 @@ void FeedingModule::tick(const TickContext& ctx)
     }
 
     int moves = 0;
-    for (int n = 0; n < orderCount && moves < kMaxMoves; ++n)
+    for (int n = 0; n < orderCount && moves < kMaxMoves && !ksm::TransfersHalted(ksm::XFER_FEED); ++n)
     {
         int hungry = order[n];
         Character* who = squad.members[hungry].character;
@@ -249,8 +254,12 @@ void FeedingModule::tick(const TickContext& ctx)
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f has no room for cooked food.", hunger[hungry]);
                 break;
             }
-            if (!ksm::MoveItem(squad.members[donor].character, best.holder, best.item, who, 1))
+            if (!ksm::MoveItem(squad.members[donor].character, best.holder, best.item, who, 1, ksm::XFER_FEED))
             {
+                if (ksm::TransfersHalted(ksm::XFER_FEED))
+                {
+                    break;
+                }
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: could not move cooked food to hunger %.0f.", hunger[hungry]);
                 if (skippedCount < kMaxSquadMembers)
                 {
@@ -262,6 +271,11 @@ void FeedingModule::tick(const TickContext& ctx)
             food[hungry] += 1;
             moves += 1;
             ksm::Logf(ksm::LOG_DEBUG, "Feeding: moved cooked food to hunger %.0f (now %d).", hunger[hungry], food[hungry]);
+            if (ksm::TransfersHalted(ksm::XFER_FEED))
+            {
+                break;
+            }
         }
     }
+    ksm::LogTransferTick(ksm::XFER_FEED);
 }

@@ -139,12 +139,11 @@ Item* TakeOneSpareKit(Character* donor, ItemFunction type, int keepMin)
         return 0;
     }
 
-    Inventory* inventory = donor->_NV_getInventory();
-    if (!inventory || !stacks[0].item)
+    if (!stacks[0].item)
     {
         return 0;
     }
-    return inventory->_NV_removeItemDontDestroy_returnsItem(stacks[0].item, 1, true);
+    return stacks[0].item;
 }
 
 }

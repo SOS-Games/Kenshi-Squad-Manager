@@ -91,6 +91,19 @@ void ApplyLoadedConfig(const PluginConfig& config)
         g_config.looting.enabled ? 1 : 0,
         g_config.unload.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
+    if (g_config.migratedDebug && g_configPath[0])
+    {
+        g_config.settingsVersion = 1;
+        if (ksm::SaveConfigFile(g_configPath, g_config))
+        {
+            g_config.migratedDebug = false;
+            ksm::Logf(ksm::LOG_INFO, "Debug logging was off because that used to be the default. It is on now. Turn it off in Mod Config Menu if you want it quiet.");
+        }
+        else
+        {
+            ksm::Logf(ksm::LOG_ERROR, "Debug logging was turned on from the old default, but mod-config.json could not be updated.");
+        }
+    }
 }
 
 void ReloadConfig()
@@ -289,7 +302,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.2 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.3 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");

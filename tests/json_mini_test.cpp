@@ -88,7 +88,9 @@ void TestShippedConfig()
     const char* error = 0;
     Expect(ksm::LoadConfigFile(KSM_TEST_CONFIG_PATH, &config, &error), error ? error : "shipped config");
     Expect(config.enabled && config.combat.enabled && config.healing.enabled, "shipped modules on");
-    Expect(!config.debugLogging, "shipped debug off");
+    Expect(config.debugLogging, "shipped debug on");
+    Expect(config.settingsVersion == 1, "shipped settings version");
+    Expect(!config.migratedDebug, "shipped file is not a migration");
     Expect(config.tickIntervalMs == 750, "shipped tick");
     Expect(config.combat.orderReissueMs == 2500, "shipped combat reissue");
     Expect(config.combat.nearDeathHealthFraction > 0.19 && config.combat.nearDeathHealthFraction < 0.21, "shipped health fraction");
@@ -176,6 +178,8 @@ void TestFeedingLootingConfig()
     PluginConfig loaded;
     Expect(ksm::LoadConfigFile(path, &loaded, &error), error ? error : "reload saved config");
     Expect(loaded.debugLogging, "saved debug");
+    Expect(loaded.settingsVersion == 1, "save writes a settings version");
+    Expect(!loaded.migratedDebug, "a versioned save is not migrated");
     Expect(loaded.feeding.hungerThreshold == 180, "saved hunger");
     Expect(loaded.looting.alwaysLootIds.size() == 2, "saved two ids");
     Expect(ksm::WhitelistContains(loaded.looting.alwaysLootIds, "hide-id"), "saved hide id");
@@ -297,6 +301,25 @@ void TestSquadRules()
     Expect(ksm::ArmorIsUpgrade(10.0f, 11.0f), "a higher armour score is an upgrade");
     Expect(!ksm::ArmorIsUpgrade(10.0f, 0.0f), "a zero armour score fills nothing");
     Expect(!ksm::ArmorIsUpgrade(-1.0f, 0.0f), "a zero score does not fill an empty slot");
+
+    Expect(ksm::JudgeTransfer(25, 0, 0, 25, 25) == ksm::TRANSFER_KEPT, "a stack that left one inventory and entered another is kept");
+    Expect(ksm::JudgeTransfer(25, 25, 0, 50, 25) == ksm::TRANSFER_KEPT, "a stack that merged into an existing stack is kept");
+    Expect(ksm::JudgeTransfer(25, 0, 0, 0, 25) == ksm::TRANSFER_UNCHANGED, "a stack that left and was not stored can be put back once");
+    Expect(ksm::JudgeTransfer(25, 0, 25, 0, 25) == ksm::TRANSFER_UNCHANGED, "counts that did not change are not a move");
+    Expect(ksm::JudgeTransfer(25, 25, 0, 75, 25) == ksm::TRANSFER_CREATED, "a destination that gained more than the source lost created items");
+    Expect(ksm::JudgeTransfer(25, 0, 0, 50, 25) == ksm::TRANSFER_CREATED, "two stacks appearing from one move created items");
+    Expect(ksm::JudgeTransfer(25, 0, 25, 25, 25) == ksm::TRANSFER_CREATED, "a source that kept its stack while the destination gained one created items");
+    Expect(ksm::JudgeTransfer(25, 0, 0, 25, 0) == ksm::TRANSFER_CREATED, "a move of nothing is not trusted");
+
+    PluginConfig oldDebug;
+    const char* error = 0;
+    Expect(ksm::LoadConfigFromText("{\"debug_logging\": false}", &oldDebug, &error), "old config loads");
+    Expect(oldDebug.debugLogging, "debug that was only the old default is turned on");
+    Expect(oldDebug.migratedDebug, "that turn-on is marked so the file can be saved once");
+    PluginConfig chosenOff;
+    Expect(ksm::LoadConfigFromText("{\"debug_logging\": false, \"settings_version\": 1}", &chosenOff, &error), "versioned debug off loads");
+    Expect(!chosenOff.debugLogging, "a saved debug off stays off");
+    Expect(!chosenOff.migratedDebug, "a versioned file is not migrated again");
 
     Expect(!ksm::KeepGearAfterTransfer(true, false), "a failed equip is not kept");
     Expect(ksm::KeepGearAfterTransfer(true, true), "a worn piece is kept");

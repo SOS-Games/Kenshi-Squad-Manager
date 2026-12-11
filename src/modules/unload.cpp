@@ -351,29 +351,15 @@ bool Deposit(Character* from, Inventory* holder, Item* item, Inventory* dest, in
     {
         return false;
     }
+    if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
+    {
+        return false;
+    }
     if (!HasRoom(dest, item))
     {
         return false;
     }
-    Item* moving = holder->removeItemDontDestroy_returnsItem(item, howMany, true);
-    if (!moving)
-    {
-        return false;
-    }
-    int quantity = ksm::ReadI32(moving, ksm::kItemQuantity);
-    if (quantity < 1)
-    {
-        quantity = howMany;
-    }
-    if (dest->tryAddItem(moving, quantity) || dest->addItem(moving, quantity, false, false))
-    {
-        return true;
-    }
-    if (!from->giveItem(moving, true, false))
-    {
-        ksm::Logf(ksm::LOG_ERROR, "Unload: an item left a squad member and could not be stored or returned.");
-    }
-    return false;
+    return ksm::MoveIntoInventory(from, holder, item, dest, howMany, ksm::XFER_UNLOAD);
 }
 
 int StackQuantity(Item* item)
@@ -494,6 +480,10 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
         attempts += 1;
         if (!Deposit(who, cargo->holder, item, dest, howMany))
         {
+            if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
+            {
+                break;
+            }
             ksm::Logf(ksm::LOG_DEBUG, "Unload: left an item in place. Storage had no room or the move failed.");
             continue;
         }
@@ -550,6 +540,11 @@ void UnloadModule::tick(const TickContext& ctx)
         return;
     }
     lastCheckMs_ = ctx.nowMs;
+    if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
+    {
+        return;
+    }
+    ksm::ResetTransferLog(ksm::XFER_UNLOAD);
 
     const SquadSnapshot& squad = *ctx.squad;
     TownBase* town = 0;
@@ -615,6 +610,11 @@ void UnloadModule::tick(const TickContext& ctx)
         }
         int moved = UnloadMember(who, member.animal, member.skeleton, settings, ctx.config->feeding, bins, binCount, budget, cursor_);
         budget -= moved;
+        if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
+        {
+            break;
+        }
     }
     cursor_ += 1;
+    ksm::LogTransferTick(ksm::XFER_UNLOAD);
 }
