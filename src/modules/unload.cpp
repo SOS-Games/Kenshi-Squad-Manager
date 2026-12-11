@@ -1,9 +1,11 @@
 #include "msvc_compat.h"
 
-// Building.h pulls in boost/thread for a member type. That header emits a
-// linker request for libboost_thread, which this plugin does not ship.
-// The type is only parsed so the class layout matches. No Boost library is called.
+// Building.h pulls in boost/thread for a member type. The thread header
+// asks the linker for libboost_thread, and boost/system then references
+// system_category() from three deprecated namespace-scope constants.
+// This plugin only has the Boost headers and never calls those functions.
 #define BOOST_ALL_NO_LIB
+#define BOOST_SYSTEM_NO_DEPRECATED
 
 #include "modules/unload.h"
 
