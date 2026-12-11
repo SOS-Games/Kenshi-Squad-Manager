@@ -75,6 +75,12 @@ struct UnloadSettings
     bool enabled;
     bool food;
     bool gear;
+    // Food and ingredients use a matching box (meat barrel, foul-raw-meat
+    // storage). General storage is used only when no such box exists.
+    bool allowGeneralFood;
+    // Weapons and armour use general storage when no weapon or armour box
+    // accepts that piece.
+    bool allowGeneralGear;
 };
 
 struct PluginConfig

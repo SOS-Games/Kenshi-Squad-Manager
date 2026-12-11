@@ -32,6 +32,8 @@
 
 #include <ogre/OgreVector3.h>
 
+#include <string>
+
 namespace
 {
 
@@ -64,7 +66,14 @@ struct CargoScan
 struct Bin
 {
     Inventory* inv;
+    Building* building;
     bool resource;
+};
+
+struct TypeNote
+{
+    GameData* data;
+    int count;
 };
 
 float HungerOf(Character* who)
@@ -159,7 +168,7 @@ bool AcceptsSpecialized(Inventory* inv, Item* item)
     for (unsigned int i = 0; i < view.count; ++i)
     {
         InventorySection* section = view.data[i];
-        if (!section || ksm::ReadU8(section, ksm::kSectionEnabled) == 0)
+        if (!section || !section->getEnabled())
         {
             continue;
         }
@@ -175,7 +184,48 @@ bool AcceptsSpecialized(Inventory* inv, Item* item)
     return false;
 }
 
-void AddBin(Bin* bins, int* count, Inventory* inv, bool resource)
+const char* FunctionLabel(BuildingFunction function)
+{
+    if (function == BF_RESOURCE_STORAGE)
+    {
+        return "resource";
+    }
+    if (function == BF_GENERAL_STORAGE)
+    {
+        return "general";
+    }
+    return "other";
+}
+
+bool BuildingFinished(Building* building)
+{
+    if (!building)
+    {
+        return false;
+    }
+    Building::ConstructionState* state = building->getBuildState();
+    if (!state)
+    {
+        return true;
+    }
+    return state->isComplete;
+}
+
+const char* BuildingLabel(Building* building, std::string* storage)
+{
+    if (!building)
+    {
+        return "unknown";
+    }
+    *storage = building->getName();
+    if (storage->empty())
+    {
+        return "unnamed";
+    }
+    return storage->c_str();
+}
+
+void AddBin(Bin* bins, int* count, Inventory* inv, Building* building, bool resource)
 {
     if (!bins || !count || !inv || *count >= kMaxBins)
     {
@@ -189,30 +239,64 @@ void AddBin(Bin* bins, int* count, Inventory* inv, bool resource)
         }
     }
     bins[*count].inv = inv;
+    bins[*count].building = building;
     bins[*count].resource = resource;
     *count += 1;
 }
 
 void ConsiderBuilding(Building* building, TownBase* town, Bin* bins, int* count)
 {
-    if (!building || !building->isThePlayer())
+    if (!building)
     {
         return;
     }
-    TownBase* here = building->getCurrentTownLocation();
-    if (town && here && here != town)
-    {
-        return;
-    }
+    std::string name;
+    const char* label = BuildingLabel(building, &name);
     BuildingFunction function = building->getSpecialFunction();
+    int player = building->isThePlayer() ? 1 : 0;
+    TownBase* here = building->getCurrentTownLocation();
+    int sameTown = (!town || !here || here == town) ? 1 : 0;
+    int built = BuildingFinished(building) ? 1 : 0;
     bool resource = function == BF_RESOURCE_STORAGE;
     bool general = function == BF_GENERAL_STORAGE;
-    if (!resource && !general)
+    const char* why = "kept";
+    bool keep = true;
+    if (!player)
     {
-        return;
+        why = "not player-owned";
+        keep = false;
     }
-    Inventory* inv = building->getInventory();
-    AddBin(bins, count, inv, resource);
+    else if (!sameTown)
+    {
+        why = "different town";
+        keep = false;
+    }
+    else if (!built)
+    {
+        why = "unfinished";
+        keep = false;
+    }
+    else if (!resource && !general)
+    {
+        why = "not storage";
+        keep = false;
+    }
+    else if (!building->getInventory())
+    {
+        why = "no inventory";
+        keep = false;
+    }
+    else if (*count >= kMaxBins)
+    {
+        why = "storage list is full";
+        keep = false;
+    }
+    if (keep)
+    {
+        AddBin(bins, count, building->getInventory(), building, resource);
+    }
+    ksm::Logf(ksm::LOG_DEBUG, "Unload: building '%s' function=%s (%d) player=%d sameTown=%d built=%d kept=%d (%s).",
+        label, FunctionLabel(function), (int)function, player, sameTown, built, keep ? 1 : 0, why);
 }
 
 void CopyTownBuildings(TownBase* town, Character* who, BuildingFunction function, Bin* bins, int* count)
@@ -309,38 +393,144 @@ bool HasRoom(Inventory* inv, Item* item)
     return inv && data && inv->hasRoomForItem(data);
 }
 
-Inventory* Destination(Bin* bins, int count, Item* item, bool allowGeneral)
+void SectionFacts(Inventory* inv, Item* item, bool* compatible, bool* freeSpace)
 {
-    Inventory* general = 0;
-    for (int i = 0; i < count; ++i)
+    if (compatible)
     {
-        if (!HasRoom(bins[i].inv, item))
+        *compatible = false;
+    }
+    if (freeSpace)
+    {
+        *freeSpace = false;
+    }
+    if (!inv || !item)
+    {
+        return;
+    }
+    GameData* data = item->getGameData();
+    lektor<InventorySection*>& sections = inv->getAllSections();
+    ksm::LektorView<InventorySection*> view = ksm::ViewLektor<InventorySection*>(&sections);
+    unsigned int seen = view.count;
+    if (seen > 32)
+    {
+        seen = 32;
+    }
+    for (unsigned int i = 0; i < seen; ++i)
+    {
+        InventorySection* section = view.data ? view.data[i] : 0;
+        if (!section || !section->getEnabled() || !SectionIsLimited(section))
         {
             continue;
         }
-        if (bins[i].resource)
+        if (!section->isLimitedSlotCompatible(item))
         {
-            if (AcceptsSpecialized(bins[i].inv, item))
-            {
-                return bins[i].inv;
-            }
+            continue;
         }
-        else if (!general && allowGeneral)
+        if (compatible)
         {
-            general = bins[i].inv;
+            *compatible = true;
+        }
+        bool room = !section->getItemsLimitReached();
+        if (room && data)
+        {
+            room = section->hasRoomForItem(data, 1);
+        }
+        if (room && freeSpace)
+        {
+            *freeSpace = true;
         }
     }
-    return general;
 }
 
-bool ResourceWants(Bin* bins, int count, Item* item)
+struct DestPick
 {
+    Inventory* inv;
+    Building* building;
+    const char* how;
+};
+
+DestPick PickDestination(Bin* bins, int count, Item* item, bool allowGeneral)
+{
+    DestPick pick;
+    pick.inv = 0;
+    pick.building = 0;
+    pick.how = "no storage";
+    Inventory* specialized = 0;
+    Building* specializedBuilding = 0;
+    Inventory* general = 0;
+    Building* generalBuilding = 0;
+    bool anyCompatible = false;
     for (int i = 0; i < count; ++i)
     {
-        if (bins[i].resource && AcceptsSpecialized(bins[i].inv, item))
+        if (bins[i].resource)
+        {
+            bool compatible = false;
+            bool freeSpace = false;
+            SectionFacts(bins[i].inv, item, &compatible, &freeSpace);
+            if (!compatible)
+            {
+                continue;
+            }
+            anyCompatible = true;
+            if (freeSpace && !specialized)
+            {
+                specialized = bins[i].inv;
+                specializedBuilding = bins[i].building;
+            }
+        }
+        else if (allowGeneral && HasRoom(bins[i].inv, item) && !general)
+        {
+            general = bins[i].inv;
+            generalBuilding = bins[i].building;
+        }
+    }
+    ksm::StorageChoice choice = ksm::ChooseStorage(anyCompatible, specialized != 0, general != 0, allowGeneral);
+    if (choice == ksm::STORAGE_SPECIALIZED)
+    {
+        pick.inv = specialized;
+        pick.building = specializedBuilding;
+        pick.how = "specialized";
+        return pick;
+    }
+    if (choice == ksm::STORAGE_GENERAL)
+    {
+        pick.inv = general;
+        pick.building = generalBuilding;
+        pick.how = "general";
+        return pick;
+    }
+    if (anyCompatible)
+    {
+        pick.how = "a matching box exists but has no free space";
+    }
+    else if (!allowGeneral)
+    {
+        pick.how = "no matching box, and general storage fallback is off";
+    }
+    else
+    {
+        pick.how = "no matching box, and general storage has no room";
+    }
+    return pick;
+}
+
+bool NotedType(TypeNote* notes, GameData* data)
+{
+    if (!notes || !data)
+    {
+        return false;
+    }
+    for (int i = 0; i < notes->count; ++i)
+    {
+        if (notes[i].data == data)
         {
             return true;
         }
+    }
+    if (notes->count < 16)
+    {
+        notes[notes->count].data = data;
+        notes->count += 1;
     }
     return false;
 }
@@ -352,10 +542,6 @@ bool Deposit(Character* from, Inventory* holder, Item* item, Inventory* dest, in
         return false;
     }
     if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
-    {
-        return false;
-    }
-    if (!HasRoom(dest, item))
     {
         return false;
     }
@@ -372,7 +558,7 @@ int StackQuantity(Item* item)
     return quantity;
 }
 
-int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSettings& settings, const FeedingSettings& feeding, Bin* bins, int binCount, int budget, int cursor)
+int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSettings& settings, const FeedingSettings& feeding, Bin* bins, int binCount, int budget, int cursor, TypeNote* notes)
 {
     if (!who || !who->isValid() || budget <= 0)
     {
@@ -461,30 +647,43 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
             howMany = quantity - room;
         }
 
-        bool allowGeneral = kind == CARGO_FOOD || kind == CARGO_GEAR || function == (int)ITEM_TOOL;
-        if (kind == CARGO_INGREDIENT && !allowGeneral && !ResourceWants(bins, binCount, item))
+        bool allowGeneral = kind == CARGO_GEAR ? settings.allowGeneralGear : settings.allowGeneralFood;
+        DestPick dest = PickDestination(bins, binCount, item, allowGeneral);
+        std::string itemName;
+        const char* itemLabel = "item";
+        if (item)
         {
-            continue;
+            itemName = item->getName();
+            if (!itemName.empty())
+            {
+                itemLabel = itemName.c_str();
+            }
         }
-        if (kind == CARGO_INGREDIENT && ResourceWants(bins, binCount, item))
+        GameData* itemData = item->getGameData();
+        bool firstOfType = !NotedType(notes, itemData);
+        if (!dest.inv)
         {
-            allowGeneral = true;
-        }
-
-        Inventory* dest = Destination(bins, binCount, item, allowGeneral);
-        if (!dest)
-        {
+            if (firstOfType)
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Unload: '%s' stayed put. %s.", itemLabel, dest.how);
+            }
             attempts += 1;
             continue;
         }
+        std::string destName;
+        const char* destLabel = BuildingLabel(dest.building, &destName);
+        if (firstOfType)
+        {
+            ksm::Logf(ksm::LOG_DEBUG, "Unload: '%s' -> '%s' (%s).", itemLabel, destLabel, dest.how);
+        }
         attempts += 1;
-        if (!Deposit(who, cargo->holder, item, dest, howMany))
+        if (!Deposit(who, cargo->holder, item, dest.inv, howMany))
         {
             if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
             {
                 break;
             }
-            ksm::Logf(ksm::LOG_DEBUG, "Unload: left an item in place. Storage had no room or the move failed.");
+            ksm::Logf(ksm::LOG_DEBUG, "Unload: left '%s' in place. '%s' did not take it.", itemLabel, destLabel);
             continue;
         }
         keptFood += reserveOnThis;
@@ -587,6 +786,15 @@ void UnloadModule::tick(const TickContext& ctx)
         return;
     }
 
+    TypeNote notes[17];
+    notes[0].data = 0;
+    notes[0].count = 0;
+    for (int i = 1; i < 17; ++i)
+    {
+        notes[i].data = 0;
+        notes[i].count = 0;
+    }
+
     int budget = kMaxMoves;
     int memberCount = squad.memberCount;
     int start = memberCount > 0 ? cursor_ % memberCount : 0;
@@ -608,7 +816,7 @@ void UnloadModule::tick(const TickContext& ctx)
         {
             continue;
         }
-        int moved = UnloadMember(who, member.animal, member.skeleton, settings, ctx.config->feeding, bins, binCount, budget, cursor_);
+        int moved = UnloadMember(who, member.animal, member.skeleton, settings, ctx.config->feeding, bins, binCount, budget, cursor_, notes);
         budget -= moved;
         if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
         {

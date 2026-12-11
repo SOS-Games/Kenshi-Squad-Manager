@@ -71,6 +71,10 @@ bool g_filling = false;
 bool g_closing = false;
 bool g_dirty = false;
 int g_buildFailures = 0;
+int g_loggedSaved = -1;
+bool g_resetAvailableScroll = false;
+
+static const char* kLootRootName = "KenshiSquadManagerLootRoot";
 
 static const int kFallbackWidth = 520;
 static const int kFallbackHeight = 360;
@@ -86,11 +90,6 @@ MyGUI::Colour Ink()
 MyGUI::Colour TitleInk()
 {
     return MyGUI::Colour(0.96f, 0.91f, 0.72f);
-}
-
-MyGUI::Colour PickInk()
-{
-    return MyGUI::Colour(1.0f, 0.97f, 0.82f);
 }
 
 char Fold(char c)
@@ -181,36 +180,68 @@ void SetCaption(MyGUI::TextBox* box, const char* text)
     }
 }
 
-void ClearRows(std::vector<MyGUI::Button*>* rows)
+MyGUI::Widget* FindNamed(const char* name)
 {
-    if (!rows)
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (!gui || !name || !name[0])
+    {
+        return 0;
+    }
+    try
+    {
+        return gui->findWidgetT(name, false);
+    }
+    catch (...)
+    {
+        return 0;
+    }
+}
+
+void DestroyNamed(const char* name)
+{
+    MyGUI::Widget* widget = FindNamed(name);
+    if (!widget)
     {
         return;
     }
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
-    for (size_t i = rows->size(); i > 0; --i)
+    if (!gui)
     {
-        MyGUI::Button* button = (*rows)[i - 1];
-        if (button && gui)
-        {
-            gui->destroyWidget(button);
-        }
+        return;
     }
-    rows->clear();
+    try
+    {
+        gui->destroyWidget(widget);
+    }
+    catch (const std::exception& ex)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed.");
+    }
 }
 
-void PaintRows(const std::vector<MyGUI::Button*>& rows, int selected)
+void ClearRows(std::vector<MyGUI::Button*>* rows, const char* listName)
 {
-    for (size_t i = 0; i < rows.size(); ++i)
+    int count = rows ? (int)rows->size() : 0;
+    if (rows)
     {
-        MyGUI::Button* button = rows[i];
-        if (!button)
-        {
-            continue;
-        }
-        bool on = (int)i == selected;
-        button->setStateSelected(on);
-        button->setTextColour(on ? PickInk() : Ink());
+        rows->clear();
+    }
+    // MCM destroys the custom-area children when the page hides. A cached
+    // pointer is then dangling, and destroyWidget on it looks up an empty
+    // name and crashes. Only destroy a row that is still registered.
+    if (!FindNamed(kLootRootName))
+    {
+        return;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        char name[48];
+        sprintf(name, "KsmLoot_%s_%d", listName ? listName : "row", i);
+        DestroyNamed(name);
     }
 }
 
@@ -332,8 +363,10 @@ bool AddRow(MyGUI::ScrollView* view, std::vector<MyGUI::Button*>* rows, const ch
         width = 40;
     }
     int top = 4 + index * kRowStep;
+    char widgetName[48];
+    sprintf(widgetName, "KsmLoot_%s_%d", listName, index);
     MyGUI::Button* button = view->createWidget<MyGUI::Button>(
-        "Kenshi_Button1Skin", 2, top, width, kRowHeight, MyGUI::Align::Default);
+        "Kenshi_Button1Skin", 2, top, width, kRowHeight, MyGUI::Align::Default, widgetName);
     if (!button)
     {
         return false;
@@ -362,12 +395,28 @@ void FillLists()
     g_filling = true;
     g_availablePick = -1;
     g_selectedPick = -1;
+    MyGUI::IntPoint availableOffset(0, 0);
+    MyGUI::IntPoint selectedOffset(0, 0);
+    if (g_available)
+    {
+        availableOffset = g_available->getViewOffset();
+    }
+    if (g_selected)
+    {
+        selectedOffset = g_selected->getViewOffset();
+    }
+    if (g_resetAvailableScroll)
+    {
+        availableOffset.left = 0;
+        availableOffset.top = 0;
+        g_resetAvailableScroll = false;
+    }
     bool loaded = ksm::EnsureItemCatalog();
     int catalogCount = loaded ? ksm::CatalogSize() : 0;
     PluginConfig* config = ksm::LiveConfig();
 
     g_availableIds.clear();
-    ClearRows(&g_availableRows);
+    ClearRows(&g_availableRows, "available");
     int matched = 0;
     int shown = 0;
     for (int i = 0; i < catalogCount; ++i)
@@ -430,7 +479,7 @@ void FillLists()
     std::sort(rows.begin(), rows.end(), SelectedLess);
 
     g_selectedIds.clear();
-    ClearRows(&g_selectedRows);
+    ClearRows(&g_selectedRows, "selected");
     int selectedShown = 0;
     for (size_t i = 0; i < rows.size(); ++i)
     {
@@ -445,6 +494,20 @@ void FillLists()
     FinishCanvas(g_selected, selectedShown);
     sprintf(line, "All selected items (%d)", (int)rows.size());
     SetCaption(g_selectedHeader, line);
+    if (g_available)
+    {
+        g_available->setViewOffset(availableOffset);
+    }
+    if (g_selected)
+    {
+        g_selected->setViewOffset(selectedOffset);
+    }
+    int saved = config ? (int)config->looting.alwaysLootIds.size() : 0;
+    if (saved != g_loggedSaved)
+    {
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: %d saved ids.", saved);
+        g_loggedSaved = saved;
+    }
     g_filling = false;
 }
 
@@ -455,35 +518,8 @@ void OnSearch(MyGUI::EditBox* box)
         return;
     }
     g_search = box->getOnlyText().asUTF8();
+    g_resetAvailableScroll = true;
     SafeFill();
-}
-
-void OnAdd(MyGUI::Widget*)
-{
-    if (g_closing || g_availablePick < 0 || g_availablePick >= (int)g_availableIds.size())
-    {
-        return;
-    }
-    std::string id = g_availableIds[g_availablePick];
-    if (AddId(id))
-    {
-        g_availablePick = -1;
-        g_dirty = true;
-    }
-}
-
-void OnRemove(MyGUI::Widget*)
-{
-    if (g_closing || g_selectedPick < 0 || g_selectedPick >= (int)g_selectedIds.size())
-    {
-        return;
-    }
-    std::string id = g_selectedIds[g_selectedPick];
-    if (RemoveId(id))
-    {
-        g_selectedPick = -1;
-        g_dirty = true;
-    }
 }
 
 void OnRow(MyGUI::Widget* sender)
@@ -494,23 +530,29 @@ void OnRow(MyGUI::Widget* sender)
     }
     const std::string& list = sender->getUserString("ksm_list");
     int index = atoi(sender->getUserString("ksm_index").c_str());
-    bool available = list == "available";
-    int* pick = available ? &g_availablePick : &g_selectedPick;
-    std::vector<MyGUI::Button*>& rows = available ? g_availableRows : g_selectedRows;
-    if (*pick == index)
+    bool changed = false;
+    if (list == "available")
     {
-        if (available)
+        if (index < 0 || index >= (int)g_availableIds.size())
         {
-            OnAdd(0);
+            return;
         }
-        else
-        {
-            OnRemove(0);
-        }
-        return;
+        std::string id = g_availableIds[(size_t)index];
+        changed = AddId(id);
     }
-    *pick = index;
-    PaintRows(rows, index);
+    else
+    {
+        if (index < 0 || index >= (int)g_selectedIds.size())
+        {
+            return;
+        }
+        std::string id = g_selectedIds[(size_t)index];
+        changed = RemoveId(id);
+    }
+    if (changed)
+    {
+        SafeFill();
+    }
 }
 
 void DestroyWidgets()
@@ -526,25 +568,15 @@ void DestroyWidgets()
     g_selectedIds.clear();
     g_availablePick = -1;
     g_selectedPick = -1;
-    MyGUI::Widget* root = g_root;
+    // Drop the cached pointer before any destroy. MCM already destroys the
+    // custom-area children on hide, and destroyWidget on that pointer crashes.
     g_root = 0;
-    if (!root || !MyGUI::Gui::getInstancePtr())
+    if (!FindNamed(kLootRootName))
     {
         return;
     }
-    try
-    {
-        MyGUI::Gui::getInstancePtr()->destroyWidget(root);
-        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: destroyed the page widgets.");
-    }
-    catch (const std::exception& ex)
-    {
-        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed: %s", ex.what() ? ex.what() : "exception");
-    }
-    catch (...)
-    {
-        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed.");
-    }
+    DestroyNamed(kLootRootName);
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: destroyed the page widgets.");
 }
 
 MyGUI::TextBox* MakeLabel(MyGUI::Widget* parent, int left, int top, int width, int height)
@@ -656,7 +688,7 @@ bool Build(MyGUI::Widget* parent)
     }
 
     g_root = parent->createWidget<MyGUI::Widget>(
-        "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch);
+        "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch, kLootRootName);
     if (!g_root)
     {
         ksm::Logf(ksm::LOG_ERROR, "Always-Loot: PanelEmpty root was not created (%s, %d x %d).", reason, width, height);
@@ -668,12 +700,11 @@ bool Build(MyGUI::Widget* parent)
     int gap = 8;
     int searchH = 26;
     int labelH = 22;
-    int buttonH = 28;
     int searchLabelW = 72;
     int innerW = width - pad * 2;
     int colW = (innerW - gap) / 2;
     int listTop = pad + searchH + 4 + labelH;
-    int listH = height - listTop - gap - buttonH - pad;
+    int listH = height - listTop - pad;
     if (colW < 40)
     {
         colW = 40;
@@ -708,12 +739,7 @@ bool Build(MyGUI::Widget* parent)
     g_selected = g_root->createWidget<MyGUI::ScrollView>(
         "Kenshi_ScrollViewEmpty", rightX + 2, listTop + 2, scrollW, scrollH, MyGUI::Align::Default);
 
-    MyGUI::Button* add = g_root->createWidget<MyGUI::Button>(
-        "Kenshi_Button1Skin", pad, listTop + listH + gap, colW, buttonH, MyGUI::Align::Default);
-    MyGUI::Button* remove = g_root->createWidget<MyGUI::Button>(
-        "Kenshi_Button1Skin", rightX, listTop + listH + gap, colW, buttonH, MyGUI::Align::Default);
-
-    if (!g_searchBox || !g_available || !g_selected || !add || !remove)
+    if (!g_searchBox || !g_available || !g_selected)
     {
         ksm::Logf(ksm::LOG_ERROR, "Always-Loot: a required widget was not created.");
         DestroyWidgets();
@@ -727,16 +753,8 @@ bool Build(MyGUI::Widget* parent)
     }
     PrepareScroll(g_available);
     PrepareScroll(g_selected);
-    add->setCaption("Add");
-    remove->setCaption("Remove");
-    add->setFontName("Kenshi_PaintedTextFont_Medium");
-    remove->setFontName("Kenshi_PaintedTextFont_Medium");
-    add->setTextColour(Ink());
-    remove->setTextColour(Ink());
 
     g_searchBox->eventEditTextChange += MyGUI::newDelegate(OnSearch);
-    add->eventMouseButtonClick += MyGUI::newDelegate(OnAdd);
-    remove->eventMouseButtonClick += MyGUI::newDelegate(OnRemove);
 
     g_filling = true;
     g_searchBox->setOnlyText(g_search);
@@ -976,7 +994,7 @@ void DescribeAlwaysLootPage(MCM_Api* api)
     api->beginMod(api, "KenshiSquadManagerLoot", "Kenshi Squad Manager: Always-Loot", 0, 0);
     if (api->version >= 2 && api->info)
     {
-        api->info(api, "Choose items the squad always picks up. The names are the in-game titles.");
+        api->info(api, "Click an available item to add it. Click a selected item to remove it. The list is saved immediately.");
     }
     if (api->version >= 4 && api->customArea)
     {

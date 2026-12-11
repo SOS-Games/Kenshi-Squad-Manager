@@ -931,18 +931,64 @@ void HaltChannel(int channel, const char* reason)
         ChannelName(index), reason ? reason : "An item transfer created items");
 }
 
+int StackQty(Item* item);
+
+int UnitsInSections(Inventory* inv, GameData* data)
+{
+    if (!inv || !data)
+    {
+        return 0;
+    }
+    int total = 0;
+    lektor<InventorySection*>& sections = inv->getAllSections();
+    LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
+    unsigned int seen = view.count;
+    if (seen > 32)
+    {
+        seen = 32;
+    }
+    for (unsigned int i = 0; i < seen; ++i)
+    {
+        InventorySection* section = view.data ? view.data[i] : 0;
+        if (!section)
+        {
+            continue;
+        }
+        const Ogre::vector<InventorySection::SectionItem>::type& items = section->getItems();
+        for (size_t n = 0; n < items.size(); ++n)
+        {
+            Item* held = items[n].item;
+            if (!held || held->getGameData() != data)
+            {
+                continue;
+            }
+            total += StackQty(held);
+        }
+    }
+    return total;
+}
+
 int UnitsOf(Inventory* inv, GameData* data)
 {
     if (!inv || !data)
     {
         return 0;
     }
-    int count = inv->countItems(data);
-    if (count < 0)
+    // countItems is the game's unit total. Walking the sections as well
+    // catches a limited slot (a meat barrel) that countItems can miss, and
+    // a repack that changes stack objects without changing the unit total.
+    // The larger of the two is the total, so a stack merge is not a new item.
+    int counted = inv->countItems(data);
+    if (counted < 0)
     {
-        return 0;
+        counted = 0;
     }
-    return count;
+    int walked = UnitsInSections(inv, data);
+    if (walked > counted)
+    {
+        return walked;
+    }
+    return counted;
 }
 
 int CarriedUnits(Character* who, GameData* data)
@@ -978,12 +1024,79 @@ void NoteMove(int channel, int moved)
     g_units[index] += moved;
 }
 
-// One tryAddItem. A false return can still mean the quantity merged into an
-// existing stack, so the counts decide. The item pointer is not used again
-// after this call: a merge can free it. Never follow it with addItem.
+InventorySection* CompatibleSection(Inventory* dest, Item* moving, bool* anyCompatible)
+{
+    if (anyCompatible)
+    {
+        *anyCompatible = false;
+    }
+    if (!dest || !moving)
+    {
+        return 0;
+    }
+    GameData* data = moving->getGameData();
+    lektor<InventorySection*>& sections = dest->getAllSections();
+    LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
+    InventorySection* roomy = 0;
+    unsigned int seen = view.count;
+    if (seen > 32)
+    {
+        seen = 32;
+    }
+    for (unsigned int i = 0; i < seen; ++i)
+    {
+        InventorySection* section = view.data ? view.data[i] : 0;
+        if (!section || !section->getEnabled())
+        {
+            continue;
+        }
+        bool limited = section->getLimitedSlot() != ATTACH_NONE;
+        if (!limited)
+        {
+            const lektor<GameData*>& very = section->getVeryLimitedSlot();
+            LektorView<GameData*> slots = ViewLektor<GameData*>(&very);
+            limited = slots.count > 0;
+        }
+        if (!limited || !section->isLimitedSlotCompatible(moving))
+        {
+            continue;
+        }
+        if (anyCompatible)
+        {
+            *anyCompatible = true;
+        }
+        if (roomy || section->getItemsLimitReached())
+        {
+            continue;
+        }
+        if (data && !section->hasRoomForItem(data, 1))
+        {
+            continue;
+        }
+        roomy = section;
+    }
+    return roomy;
+}
+
+// One add. A limited section (meat barrel, weapon box) is used directly.
+// tryAddItem often ignores that section and reports failure. A false return
+// can still mean the quantity merged, so the counts decide. The item pointer
+// is not used again after this call: a merge can free it.
 TransferBalance PlaceOnce(Inventory* dest, Item* moving, int moved, int sourceBefore, int destBefore, Inventory* source, GameData* data)
 {
-    dest->tryAddItem(moving, moved);
+    bool limited = false;
+    InventorySection* section = CompatibleSection(dest, moving, &limited);
+    if (limited)
+    {
+        if (section)
+        {
+            section->addItem(moving, moved);
+        }
+    }
+    else if (dest)
+    {
+        dest->tryAddItem(moving, moved);
+    }
     int sourceAfter = UnitsOf(source, data);
     int destAfter = UnitsOf(dest, data);
     return JudgeTransfer(sourceBefore, destBefore, sourceAfter, destAfter, moved);
@@ -1003,18 +1116,28 @@ bool RestoreOnce(Inventory* source, Item* moving, int moved, int sourceBefore, i
 {
     if (!source || !moving)
     {
-        HaltChannel(channel, "An item left its inventory and could not be put back");
+        Logf(LOG_DEBUG, "%s: an item left its inventory and there was nowhere to put it back.", ChannelName(channel));
         return false;
     }
-    // One put-back, into the inventory it left. dropOnFail is not used: a
-    // drop becomes a second stack when looting picks it up.
-    source->tryAddItem(moving, moved);
-    if (UnitsOf(source, data) == sourceBefore && UnitsPair(destA, destB, data) == destBefore)
+    int totalBefore = sourceBefore + destBefore;
+    int sourceNow = UnitsOf(source, data);
+    int destNow = UnitsPair(destA, destB, data);
+    // Already back, or a repack put the units home. A second add would duplicate.
+    if (sourceNow >= sourceBefore && destNow <= destBefore && sourceNow + destNow <= totalBefore)
     {
         return true;
     }
-    HaltChannel(channel, "Putting an item back changed the counts a second time");
-    return false;
+    // One put-back, into the inventory it left. Never drop: a drop is a second
+    // stack once looting picks it up. A merge that keeps the same unit total
+    // is not a new item.
+    source->tryAddItem(moving, moved);
+    int totalAfter = UnitsOf(source, data) + UnitsPair(destA, destB, data);
+    if (totalAfter > totalBefore)
+    {
+        HaltChannel(channel, "Putting an item back increased the total number of that item");
+        return false;
+    }
+    return true;
 }
 
 }
@@ -1155,13 +1278,17 @@ bool MoveIntoInventory(Character* from, Inventory* holder, Item* item, Inventory
     {
         return false;
     }
-    int moved = StackQty(moving);
-    int removed = sourceBefore - UnitsOf(holder, data);
-    if (removed != moved)
-    {
-        HaltChannel(channel, "Removing a stack did not lower the source count by the size of the stack that came out");
-        return false;
-    }
+        int moved = StackQty(moving);
+        int removed = sourceBefore - UnitsOf(holder, data);
+        if (removed < moved)
+        {
+            Logf(LOG_DEBUG, "%s: took %d units out but the source count only fell by %d. It was not stored.", ChannelName(channel), moved, removed);
+            if (removed > 0)
+            {
+                RestoreOnce(holder, moving, moved, sourceBefore, destBefore, dest, 0, data, channel);
+            }
+            return false;
+        }
 
     TransferBalance balance = PlaceOnce(dest, moving, moved, sourceBefore, destBefore, holder, data);
     if (balance == TRANSFER_KEPT)
@@ -1219,9 +1346,13 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
         }
         int movedNow = StackQty(moving);
         int removed = sourceBefore - UnitsOf(holder, data);
-        if (removed != movedNow)
+        if (removed < movedNow)
         {
-            HaltChannel(channel, "Removing a stack did not lower the source count by the size of the stack that came out");
+            Logf(LOG_DEBUG, "%s: took %d units out but the source count only fell by %d. It was not given onward.", ChannelName(channel), movedNow, removed);
+            if (removed > 0)
+            {
+                RestoreOnce(holder, moving, movedNow, sourceBefore, 0, 0, 0, data, channel);
+            }
             return 0;
         }
         howMany = movedNow;
@@ -1239,7 +1370,18 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
         if (!holder)
         {
             int gain = UnitsOf(pack, data) - packBefore;
-            packed = gain == howMany ? TRANSFER_KEPT : (gain > howMany ? TRANSFER_CREATED : TRANSFER_UNCHANGED);
+            if (gain > howMany)
+            {
+                packed = TRANSFER_CREATED;
+            }
+            else if (gain > 0)
+            {
+                packed = TRANSFER_KEPT;
+            }
+            else
+            {
+                packed = TRANSFER_UNCHANGED;
+            }
         }
         if (packed == TRANSFER_KEPT)
         {

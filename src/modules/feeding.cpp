@@ -72,8 +72,60 @@ bool CanDonate(const SquadMember& member, const FeedingSettings& settings)
     return settings.pullFromSquad;
 }
 
-void LogDonorSkip(float recipientHunger, float donorHunger, const char* reason, int edible, int keep, int spare)
+struct FeedSkip
 {
+    int recipient;
+    int donor;
+    int hungerR;
+    int hungerD;
+    int edible;
+    int keep;
+    int spare;
+    const char* reason;
+    bool used;
+};
+
+FeedSkip g_feedSkips[48];
+int g_feedSkipCursor = 0;
+int g_seenHunger[kMaxSquadMembers];
+int g_seenFood[kMaxSquadMembers];
+bool g_seenNeed[kMaxSquadMembers];
+bool g_seenNoSpare[kMaxSquadMembers];
+int g_seenNoSpareHunger[kMaxSquadMembers];
+
+void LogDonorSkip(int recipient, int donor, float recipientHunger, float donorHunger, const char* reason, int edible, int keep, int spare)
+{
+    int hungerR = (int)recipientHunger;
+    int hungerD = (int)donorHunger;
+    for (int i = 0; i < 48; ++i)
+    {
+        if (!g_feedSkips[i].used)
+        {
+            continue;
+        }
+        if (g_feedSkips[i].recipient == recipient && g_feedSkips[i].donor == donor
+            && g_feedSkips[i].reason == reason && g_feedSkips[i].hungerR == hungerR
+            && g_feedSkips[i].hungerD == hungerD && g_feedSkips[i].edible == edible
+            && g_feedSkips[i].keep == keep && g_feedSkips[i].spare == spare)
+        {
+            return;
+        }
+    }
+    FeedSkip* slot = &g_feedSkips[g_feedSkipCursor];
+    g_feedSkipCursor += 1;
+    if (g_feedSkipCursor >= 48)
+    {
+        g_feedSkipCursor = 0;
+    }
+    slot->used = true;
+    slot->recipient = recipient;
+    slot->donor = donor;
+    slot->hungerR = hungerR;
+    slot->hungerD = hungerD;
+    slot->edible = edible;
+    slot->keep = keep;
+    slot->spare = spare;
+    slot->reason = reason;
     ksm::Logf(ksm::LOG_DEBUG,
         "Feeding: skipped a donor at hunger %.0f for recipient hunger %.0f. %s Edible %d, reserve %d, spare %d.",
         donorHunger, recipientHunger, reason, edible, keep, spare);
@@ -128,16 +180,24 @@ void FeedingModule::tick(const TickContext& ctx)
         }
         if (!EatsFood(squad.members[i]))
         {
-            if (hunger[i] < (float)settings.hungerThreshold)
+            if (hunger[i] < (float)settings.hungerThreshold && !g_seenNeed[i])
             {
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: skipped hunger %.0f because this member does not eat.", hunger[i]);
+                g_seenNeed[i] = true;
             }
             continue;
         }
         food[i] = ksm::CountCookedFood(squad.members[i].character);
         if (ksm::NeedsCookedFood(hunger[i], food[i], settings.hungerThreshold, settings.targetFoodCount))
         {
-            ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f with %d cooked food (wants %d).", hunger[i], food[i], settings.targetFoodCount);
+            int hungerNow = (int)hunger[i];
+            if (!g_seenNeed[i] || g_seenHunger[i] != hungerNow || g_seenFood[i] != food[i])
+            {
+                ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f with %d cooked food (wants %d).", hunger[i], food[i], settings.targetFoodCount);
+                g_seenNeed[i] = true;
+                g_seenHunger[i] = hungerNow;
+                g_seenFood[i] = food[i];
+            }
             order[orderCount] = i;
             orderCount += 1;
         }
@@ -191,7 +251,7 @@ void FeedingModule::tick(const TickContext& ctx)
                 if (!CanDonate(squad.members[i], settings))
                 {
                     bool pack = squad.members[i].animal && ksm::IsPackAnimal(squad.members[i].character);
-                    LogDonorSkip(hunger[hungry], hunger[i],
+                    LogDonorSkip(hungry, i, hunger[hungry], hunger[i],
                         pack ? "Pull from pack animals is off." : "Pull from squad is off.",
                         0, 0, 0);
                     continue;
@@ -200,7 +260,7 @@ void FeedingModule::tick(const TickContext& ctx)
                 // to feed someone who is doing better.
                 if (hunger[i] + 0.5f < hunger[hungry])
                 {
-                    LogDonorSkip(hunger[hungry], hunger[i], "The donor is hungrier than the recipient.", 0, 0, 0);
+                    LogDonorSkip(hungry, i, hunger[hungry], hunger[i], "The donor is hungrier than the recipient.", 0, 0, 0);
                     continue;
                 }
                 int keep = ksm::DonorFoodReserve(
@@ -227,7 +287,7 @@ void FeedingModule::tick(const TickContext& ctx)
                     {
                         reason = "The reserve holds the edible food.";
                     }
-                    LogDonorSkip(hunger[hungry], hunger[i], reason, pick.edible, keep, pick.spare);
+                    LogDonorSkip(hungry, i, hunger[hungry], hunger[i], reason, pick.edible, keep, pick.spare);
                     continue;
                 }
                 if (pick.spare > best.spare)
@@ -237,14 +297,21 @@ void FeedingModule::tick(const TickContext& ctx)
                 }
                 else
                 {
-                    LogDonorSkip(hunger[hungry], hunger[i], "Another donor was chosen.", pick.edible, keep, pick.spare);
+                    LogDonorSkip(hungry, i, hunger[hungry], hunger[i], "Another donor was chosen.", pick.edible, keep, pick.spare);
                 }
             }
             if (donor < 0 || !best.item)
             {
-                ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f, no spare cooked food on the squad or pack animals.", hunger[hungry]);
+                int hungerNow = (int)hunger[hungry];
+                if (!g_seenNoSpare[hungry] || g_seenNoSpareHunger[hungry] != hungerNow)
+                {
+                    ksm::Logf(ksm::LOG_DEBUG, "Feeding: hunger %.0f, no spare cooked food on the squad or pack animals.", hunger[hungry]);
+                    g_seenNoSpare[hungry] = true;
+                    g_seenNoSpareHunger[hungry] = hungerNow;
+                }
                 break;
             }
+            g_seenNoSpare[hungry] = false;
             if (best.usedGameList)
             {
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: inventory walk missed cooked food for hunger %.0f; using the game food list.", hunger[hungry]);
