@@ -6,6 +6,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -844,17 +851,29 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
         return false;
     }
     size_t wrote = fwrite(&text[0], 1, text.size(), file);
-    if (fclose(file) != 0 || wrote != text.size())
+    int flushed = fflush(file);
+    int closed = fclose(file);
+    if (flushed != 0 || closed != 0 || wrote != text.size())
     {
         remove(tempPath.c_str());
         return false;
     }
-    remove(path);
+    // Replace the real file in one step. Deleting it first would leave
+    // nothing on disk if the game crashes before the new name is in place,
+    // and the next launch would load an empty always-loot list.
+#ifdef _WIN32
+    if (!MoveFileExA(tempPath.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        remove(tempPath.c_str());
+        return false;
+    }
+#else
     if (rename(tempPath.c_str(), path) != 0)
     {
         remove(tempPath.c_str());
         return false;
     }
+#endif
     return true;
 }
 
