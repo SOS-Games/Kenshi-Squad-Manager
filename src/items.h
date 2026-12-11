@@ -57,10 +57,34 @@ bool CanWearArmor(Character* who, Item* item);
 // Unarmed characters (no weapon in either slot) are left unarmed.
 bool IsStrictlyBetterWeapon(Character* who, Item* candidate);
 
+// Which module a transfer belongs to. A module that would create items is
+// stopped until Kenshi is restarted. The others keep running.
+enum TransferChannel
+{
+    XFER_FEED = 0,
+    XFER_HEAL = 1,
+    XFER_LOOT = 2,
+    XFER_UNLOAD = 3
+};
+
+bool TransfersHalted(int channel);
+void ResetTransferLog(int channel);
+void LogTransferTick(int channel);
+
+// True when the item is sitting in a building the player owns. Looting and
+// stockpiling must not take those. Ground items and bodies are not buildings.
+bool InPlayerBuilding(Item* item);
+
 // holder is the inventory the item is in, or null for a loose world item.
-// howMany < 0 takes the whole stack. On failure a removed stack is put back.
-// The returned pointer is the stack now held by `to` (a split can be a new object).
-Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, int howMany);
+// howMany < 0 takes the whole stack. One remove and one add. The move is kept
+// only when the source count falls by the same amount the destination rises.
+// A failed add is put back once, into the same inventory, and never dropped.
+// The returned pointer is the stack now held by `to`. A stack merge can free
+// that object, so callers may only test it for null.
+Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, int howMany, int channel);
+
+// Same rules, into a building or container inventory rather than a character.
+bool MoveIntoInventory(Character* from, Inventory* holder, Item* item, Inventory* dest, int howMany, int channel);
 
 // Inventory that currently contains item, searching the character grid and
 // an equipped backpack. Null when it is not on this character.

@@ -1,5 +1,10 @@
 #include "msvc_compat.h"
 
+// Building.h pulls in boost/thread. That header asks the linker for a Boost
+// library this plugin does not ship, and for boost::system category symbols.
+#define BOOST_ALL_NO_LIB
+#define BOOST_SYSTEM_NO_DEPRECATED
+
 #include "items.h"
 
 #include "game_read.h"
@@ -8,6 +13,7 @@
 #include "offsets.h"
 #include "squad_rules.h"
 
+#include <kenshi/Building/Building.h>
 #include <kenshi/Character.h>
 #include <kenshi/Enums.h>
 #include <kenshi/GameWorld.h>
@@ -390,26 +396,6 @@ InventorySection* SectionHolding(Inventory* inv, Item* item)
         }
     }
     return 0;
-}
-
-bool AddToBackpack(Character* to, Item* moving)
-{
-    Inventory* pack = BackpackInventory(to);
-    GameData* data = moving ? moving->getGameData() : 0;
-    if (!InventoryRoom(pack, data))
-    {
-        return false;
-    }
-    int quantity = ReadI32(moving, kItemQuantity);
-    if (quantity < 1)
-    {
-        quantity = 1;
-    }
-    if (pack->tryAddItem(moving, quantity))
-    {
-        return true;
-    }
-    return pack->addItem(moving, quantity, false, false);
 }
 
 bool IsPackAnimal(Character* who)
@@ -903,6 +889,134 @@ bool TakeOff(Character* who, Item* item)
     return true;
 }
 
+bool g_halted[4] = { false, false, false, false };
+int g_stacks[4] = { 0, 0, 0, 0 };
+int g_units[4] = { 0, 0, 0, 0 };
+
+const char* ChannelName(int channel)
+{
+    if (channel == XFER_FEED)
+    {
+        return "Feeding";
+    }
+    if (channel == XFER_HEAL)
+    {
+        return "Healing";
+    }
+    if (channel == XFER_LOOT)
+    {
+        return "Looting";
+    }
+    return "Unload";
+}
+
+int ChannelIndex(int channel)
+{
+    if (channel < 0 || channel > XFER_UNLOAD)
+    {
+        return XFER_UNLOAD;
+    }
+    return channel;
+}
+
+void HaltChannel(int channel, const char* reason)
+{
+    int index = ChannelIndex(channel);
+    if (g_halted[index])
+    {
+        return;
+    }
+    g_halted[index] = true;
+    Logf(LOG_ERROR, "%s stopped for this session. %s. No further moves from this module. Reload a save from before the duplicates if stacks were already created.",
+        ChannelName(index), reason ? reason : "An item transfer created items");
+}
+
+int UnitsOf(Inventory* inv, GameData* data)
+{
+    if (!inv || !data)
+    {
+        return 0;
+    }
+    int count = inv->countItems(data);
+    if (count < 0)
+    {
+        return 0;
+    }
+    return count;
+}
+
+int CarriedUnits(Character* who, GameData* data)
+{
+    if (!who || !data)
+    {
+        return 0;
+    }
+    Inventory* body = who->getInventory();
+    int count = UnitsOf(body, data);
+    Inventory* pack = BackpackInventory(who);
+    if (pack && pack != body)
+    {
+        count += UnitsOf(pack, data);
+    }
+    return count;
+}
+
+int StackQty(Item* item)
+{
+    int quantity = item ? ReadI32(item, kItemQuantity) : 1;
+    if (quantity < 1)
+    {
+        quantity = 1;
+    }
+    return quantity;
+}
+
+void NoteMove(int channel, int moved)
+{
+    int index = ChannelIndex(channel);
+    g_stacks[index] += 1;
+    g_units[index] += moved;
+}
+
+// One tryAddItem. A false return can still mean the quantity merged into an
+// existing stack, so the counts decide. The item pointer is not used again
+// after this call: a merge can free it. Never follow it with addItem.
+TransferBalance PlaceOnce(Inventory* dest, Item* moving, int moved, int sourceBefore, int destBefore, Inventory* source, GameData* data)
+{
+    dest->tryAddItem(moving, moved);
+    int sourceAfter = UnitsOf(source, data);
+    int destAfter = UnitsOf(dest, data);
+    return JudgeTransfer(sourceBefore, destBefore, sourceAfter, destAfter, moved);
+}
+
+int UnitsPair(Inventory* first, Inventory* second, GameData* data)
+{
+    int count = UnitsOf(first, data);
+    if (second && second != first)
+    {
+        count += UnitsOf(second, data);
+    }
+    return count;
+}
+
+bool RestoreOnce(Inventory* source, Item* moving, int moved, int sourceBefore, int destBefore, Inventory* destA, Inventory* destB, GameData* data, int channel)
+{
+    if (!source || !moving)
+    {
+        HaltChannel(channel, "An item left its inventory and could not be put back");
+        return false;
+    }
+    // One put-back, into the inventory it left. dropOnFail is not used: a
+    // drop becomes a second stack when looting picks it up.
+    source->tryAddItem(moving, moved);
+    if (UnitsOf(source, data) == sourceBefore && UnitsPair(destA, destB, data) == destBefore)
+    {
+        return true;
+    }
+    HaltChannel(channel, "Putting an item back changed the counts a second time");
+    return false;
+}
+
 }
 
 bool IsStrictlyBetterWeapon(Character* who, Item* candidate)
@@ -972,51 +1086,206 @@ Inventory* InventoryHolding(Character* who, Item* item)
     return 0;
 }
 
-Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, int howMany)
+bool TransfersHalted(int channel)
 {
-    if (!item || !to || !to->isValid() || from == to)
+    return g_halted[ChannelIndex(channel)];
+}
+
+void ResetTransferLog(int channel)
+{
+    int index = ChannelIndex(channel);
+    g_stacks[index] = 0;
+    g_units[index] = 0;
+}
+
+void LogTransferTick(int channel)
+{
+    int index = ChannelIndex(channel);
+    if (g_stacks[index] <= 0)
+    {
+        return;
+    }
+    Logf(LOG_INFO, "%s: moved %d stacks, %d units, this pass.",
+        ChannelName(index), g_stacks[index], g_units[index]);
+    g_stacks[index] = 0;
+    g_units[index] = 0;
+}
+
+bool InPlayerBuilding(Item* item)
+{
+    if (!item)
+    {
+        return false;
+    }
+    const hand& where = item->_whosInventoryWeAreIn;
+    if (where.isNull())
+    {
+        return false;
+    }
+    Building* building = where.getBuilding();
+    return building && building->isValid() && building->isThePlayer();
+}
+
+bool MoveIntoInventory(Character* from, Inventory* holder, Item* item, Inventory* dest, int howMany, int channel)
+{
+    if (TransfersHalted(channel) || !holder || !item || !dest || holder == dest || howMany < 1)
+    {
+        return false;
+    }
+    GameData* data = item->getGameData();
+    if (!data)
+    {
+        return false;
+    }
+    int stack = StackQty(item);
+    if (howMany > stack)
+    {
+        howMany = stack;
+    }
+    if (from && (ReadU8(item, kItemEquipped) != 0 || ItemIsWorn(from, item)))
+    {
+        TakeOff(from, item);
+    }
+
+    int sourceBefore = UnitsOf(holder, data);
+    int destBefore = UnitsOf(dest, data);
+    bool partial = howMany < stack;
+    Item* moving = holder->removeItemDontDestroy_returnsItem(item, howMany, partial);
+    if (!moving)
+    {
+        return false;
+    }
+    int moved = StackQty(moving);
+    int removed = sourceBefore - UnitsOf(holder, data);
+    if (removed != moved)
+    {
+        HaltChannel(channel, "Removing a stack did not lower the source count by the size of the stack that came out");
+        return false;
+    }
+
+    TransferBalance balance = PlaceOnce(dest, moving, moved, sourceBefore, destBefore, holder, data);
+    if (balance == TRANSFER_KEPT)
+    {
+        NoteMove(channel, moved);
+        return true;
+    }
+    if (balance == TRANSFER_CREATED)
+    {
+        HaltChannel(channel, "Storage gained items the squad did not lose");
+        return false;
+    }
+    RestoreOnce(holder, moving, moved, sourceBefore, destBefore, dest, 0, data, channel);
+    return false;
+}
+
+Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, int howMany, int channel)
+{
+    if (TransfersHalted(channel) || !item || !to || !to->isValid() || from == to)
     {
         return 0;
     }
+    GameData* data = item->getGameData();
+    if (!data)
+    {
+        return 0;
+    }
+    int stack = StackQty(item);
+    if (!holder)
+    {
+        howMany = stack;
+    }
+    else if (howMany < 0 || howMany > stack)
+    {
+        howMany = stack;
+    }
+    if (howMany < 1)
+    {
+        howMany = 1;
+    }
+    if (holder && from && (ReadU8(item, kItemEquipped) != 0 || ItemIsWorn(from, item)))
+    {
+        TakeOff(from, item);
+    }
+
+    int sourceBefore = holder ? UnitsOf(holder, data) : howMany;
     Item* moving = item;
     if (holder)
     {
-        if (howMany < 0)
-        {
-            howMany = ReadI32(item, kItemQuantity);
-        }
-        if (howMany < 1)
-        {
-            howMany = 1;
-        }
-        // Worn gear stays in the equipped section until the character is told
-        // to take it off. removeItem on its own leaves that piece behind.
-        if (from && (ReadU8(item, kItemEquipped) != 0 || ItemIsWorn(from, item)))
-        {
-            TakeOff(from, item);
-        }
-        moving = holder->removeItemDontDestroy_returnsItem(item, howMany, true);
+        bool partial = howMany < stack;
+        moving = holder->removeItemDontDestroy_returnsItem(item, howMany, partial);
         if (!moving)
         {
             return 0;
         }
-    }
-    if (IsPackAnimal(to) && AddToBackpack(to, moving))
-    {
-        return moving;
-    }
-    if (!to->giveItem(moving, false, false))
-    {
-        if (!AddToBackpack(to, moving))
+        int movedNow = StackQty(moving);
+        int removed = sourceBefore - UnitsOf(holder, data);
+        if (removed != movedNow)
         {
-            if (!from || !from->isValid() || !from->giveItem(moving, true, false))
-            {
-                Logf(LOG_ERROR, "An item left its holder and could not be given to the squad or returned.");
-            }
+            HaltChannel(channel, "Removing a stack did not lower the source count by the size of the stack that came out");
+            return 0;
+        }
+        howMany = movedNow;
+    }
+
+    Inventory* pack = 0;
+    if (IsPackAnimal(to))
+    {
+        pack = BackpackInventory(to);
+    }
+    if (pack && pack != holder)
+    {
+        int packBefore = UnitsOf(pack, data);
+        TransferBalance packed = PlaceOnce(pack, moving, howMany, sourceBefore, packBefore, holder, data);
+        if (!holder)
+        {
+            int gain = UnitsOf(pack, data) - packBefore;
+            packed = gain == howMany ? TRANSFER_KEPT : (gain > howMany ? TRANSFER_CREATED : TRANSFER_UNCHANGED);
+        }
+        if (packed == TRANSFER_KEPT)
+        {
+            NoteMove(channel, howMany);
+            return moving;
+        }
+        if (packed == TRANSFER_CREATED)
+        {
+            HaltChannel(channel, "A pack animal gained items the source did not lose");
             return 0;
         }
     }
-    return moving;
+
+    int destBefore = CarriedUnits(to, data);
+    to->giveItem(moving, false, false);
+    int destAfter = CarriedUnits(to, data);
+    int gain = destAfter - destBefore;
+    if (!holder)
+    {
+        if (gain == howMany)
+        {
+            NoteMove(channel, howMany);
+            return moving;
+        }
+        if (gain > howMany || gain < 0)
+        {
+            HaltChannel(channel, "A squad member gained items that were not in an inventory");
+        }
+        return 0;
+    }
+    int sourceAfter = UnitsOf(holder, data);
+    TransferBalance balance = JudgeTransfer(sourceBefore, destBefore, sourceAfter, destAfter, howMany);
+    if (balance == TRANSFER_KEPT)
+    {
+        NoteMove(channel, howMany);
+        return moving;
+    }
+    if (balance == TRANSFER_CREATED)
+    {
+        HaltChannel(channel, "A squad member gained items the source did not lose");
+        return 0;
+    }
+    Inventory* body = to->getInventory();
+    Inventory* carriedPack = BackpackInventory(to);
+    RestoreOnce(holder, moving, howMany, sourceBefore, destBefore, body, carriedPack, data, channel);
+    return 0;
 }
 
 bool EquipOwnedItem(Character* who, Item* item, Item** displaced)

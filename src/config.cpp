@@ -174,6 +174,27 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
     {
         return false;
     }
+    const char* versionBegin = 0;
+    const char* versionEnd = 0;
+    if (!FindField(begin, end, "settings_version", &versionBegin, &versionEnd))
+    {
+        // 0.2.2 wrote debug_logging false because that was the shipped default.
+        // A file that already has settings_version keeps the saved choice.
+        if (!config->debugLogging)
+        {
+            config->debugLogging = true;
+            config->migratedDebug = true;
+        }
+    }
+    else
+    {
+        double version = config->settingsVersion;
+        if (!ReadNumber(begin, end, "settings_version", &version, error))
+        {
+            return false;
+        }
+        config->settingsVersion = (int)version;
+    }
     double tick = config->tickIntervalMs;
     if (!ReadNumber(begin, end, "tick_interval_ms", &tick, error))
     {
@@ -459,7 +480,9 @@ void ApplyDefaultConfig(PluginConfig* config)
         return;
     }
     config->enabled = true;
-    config->debugLogging = false;
+    config->debugLogging = true;
+    config->settingsVersion = -1;
+    config->migratedDebug = false;
     config->tickIntervalMs = 750;
 
     config->combat.enabled = true;
@@ -702,6 +725,7 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     AppendBool(&text, config.enabled);
     text.append(",\n    \"debug_logging\": ");
     AppendBool(&text, config.debugLogging);
+    text.append(",\n    \"settings_version\": 1");
     text.append(",\n    \"tick_interval_ms\": ");
     AppendInt(&text, config.tickIntervalMs);
     text.append(",\n    \"combat\": {\n");

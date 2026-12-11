@@ -341,12 +341,16 @@ bool SendGear(Character* current, Item* item, Character* sink)
     {
         return false;
     }
-    return ksm::MoveItem(current, holder, item, sink, 1) != 0;
+    return ksm::MoveItem(current, holder, item, sink, 1, ksm::XFER_LOOT) != 0;
 }
 
 bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character* to, bool equip, Character* parkDisplaced, int* budget)
 {
-    if (!to || !item || !budget || *budget <= 0)
+    if (!to || !item || !budget || *budget <= 0 || ksm::TransfersHalted(ksm::XFER_LOOT))
+    {
+        return false;
+    }
+    if (ksm::InPlayerBuilding(item))
     {
         return false;
     }
@@ -362,7 +366,7 @@ bool GiveAndMaybeEquip(Character* from, Inventory* holder, Item* item, Character
         {
             return false;
         }
-        placed = ksm::MoveItem(from, holder, item, to, howMany);
+        placed = ksm::MoveItem(from, holder, item, to, howMany, ksm::XFER_LOOT);
         if (!placed)
         {
             return false;
@@ -584,6 +588,11 @@ void LootingModule::tick(const TickContext& ctx)
         return;
     }
     lastCheckMs_ = ctx.nowMs;
+    if (ksm::TransfersHalted(ksm::XFER_LOOT))
+    {
+        return;
+    }
+    ksm::ResetTransferLog(ksm::XFER_LOOT);
 
     PassLog skips;
     skips.left = 8;
@@ -732,7 +741,7 @@ void LootingModule::tick(const TickContext& ctx)
             for (int n = 0; n < looseCount && budget > 0; ++n)
             {
                 Item* item = loose[n];
-                if (!item || OwnedByLivingAlly(item, squad, reference))
+                if (!item || OwnedByLivingAlly(item, squad, reference) || ksm::InPlayerBuilding(item))
                 {
                     continue;
                 }
@@ -877,4 +886,5 @@ void LootingModule::tick(const TickContext& ctx)
             }
         }
     }
+    ksm::LogTransferTick(ksm::XFER_LOOT);
 }

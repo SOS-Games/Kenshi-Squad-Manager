@@ -11,8 +11,8 @@ namespace ksm
 // Unequipped stacks with charges left. Quantity is the item count, not charges.
 int CountKits(Character* who, ItemFunction type);
 
-// Removes one kit when the donor would still keep at least keepMin kits.
-// Returns null when there is no spare. The caller owns the returned item.
+// An unequipped spare kit that can be moved. Does not remove it.
+// Returns null when the donor would drop to keepMin or below.
 Item* TakeOneSpareKit(Character* donor, ItemFunction type, int keepMin);
 
 }

@@ -3,6 +3,7 @@
 #include "modules/healing.h"
 
 #include "config.h"
+#include "items.h"
 #include "kits.h"
 #include "log.h"
 #include "squad.h"
@@ -219,6 +220,7 @@ void HealingModule::tick(const TickContext& ctx)
         fleshKits[i] = ksm::CountKits(squad.members[i].character, ITEM_FIRSTAID);
         robotKits[i] = settings.shareRobotKits ? ksm::CountKits(squad.members[i].character, ITEM_ROBOTREPAIR) : 0;
     }
+    ksm::ResetTransferLog(ksm::XFER_HEAL);
 
     PatientRank patients[kMaxSquadMembers];
     int patientCount = 0;
@@ -313,21 +315,19 @@ void HealingModule::tick(const TickContext& ctx)
                 continue;
             }
             Character* donor = squad.members[donorIndex].character;
+            if (ksm::TransfersHalted(ksm::XFER_HEAL))
+            {
+                continue;
+            }
             Item* taken = ksm::TakeOneSpareKit(donor, patients[p].kit, settings.keepKitsOnDonor);
             if (!taken)
             {
                 continue;
             }
-            if (!medic->_NV_giveItem(taken, false, false))
+            Inventory* holder = ksm::InventoryHolding(donor, taken);
+            if (!holder || !ksm::MoveItem(donor, holder, taken, medic, 1, ksm::XFER_HEAL))
             {
-                if (!donor->_NV_giveItem(taken, true, false))
-                {
-                    ksm::Logf(ksm::LOG_ERROR, "A medical kit left the donor and could not be given to the medic or returned.");
-                }
-                else
-                {
-                    ksm::Logf(ksm::LOG_ERROR, "Could not hand a medical kit to the medic. It was returned to the donor.");
-                }
+                ksm::Logf(ksm::LOG_DEBUG, "Could not hand a spare medical kit to the medic.");
                 continue;
             }
             kitCounts[medicIndex] += 1;
@@ -369,4 +369,5 @@ void HealingModule::tick(const TickContext& ctx)
         memory_[slot].timeMs = ctx.nowMs;
         ksm::Logf(ksm::LOG_DEBUG, "Ordered a medic to treat a squadmate (robot=%d).", patients[p].kit == ITEM_ROBOTREPAIR ? 1 : 0);
     }
+    ksm::LogTransferTick(ksm::XFER_HEAL);
 }

@@ -5,11 +5,24 @@
 #include "ModConfigMenu.h"
 #include "catalog.h"
 #include "config.h"
+#include "log.h"
 #include "runtime.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <exception>
+
+#include <windows.h>
+
+// A function with __try must not be inlined into, or itself contain, C++
+// objects that need unwinding. MSVC rejects that mix.
+#if defined(_MSC_VER)
+#define KSM_NOINLINE __declspec(noinline)
+#else
+#define KSM_NOINLINE
+#endif
 
 #include <algorithm>
 #include <string>
@@ -57,6 +70,13 @@ bool g_frameHooked = false;
 bool g_filling = false;
 bool g_closing = false;
 bool g_dirty = false;
+int g_buildFailures = 0;
+
+static const int kFallbackWidth = 520;
+static const int kFallbackHeight = 360;
+static const int kMaxBuildFailures = 3;
+
+void SafeFill();
 
 MyGUI::Colour Ink()
 {
@@ -435,7 +455,7 @@ void OnSearch(MyGUI::EditBox* box)
         return;
     }
     g_search = box->getOnlyText().asUTF8();
-    FillLists();
+    SafeFill();
 }
 
 void OnAdd(MyGUI::Widget*)
@@ -506,11 +526,25 @@ void DestroyWidgets()
     g_selectedIds.clear();
     g_availablePick = -1;
     g_selectedPick = -1;
-    if (g_root && MyGUI::Gui::getInstancePtr())
-    {
-        MyGUI::Gui::getInstancePtr()->destroyWidget(g_root);
-    }
+    MyGUI::Widget* root = g_root;
     g_root = 0;
+    if (!root || !MyGUI::Gui::getInstancePtr())
+    {
+        return;
+    }
+    try
+    {
+        MyGUI::Gui::getInstancePtr()->destroyWidget(root);
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: destroyed the page widgets.");
+    }
+    catch (const std::exception& ex)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: destroy failed.");
+    }
 }
 
 MyGUI::TextBox* MakeLabel(MyGUI::Widget* parent, int left, int top, int width, int height)
@@ -529,49 +563,55 @@ MyGUI::TextBox* MakeLabel(MyGUI::Widget* parent, int left, int top, int width, i
 
 void MakeFrame(MyGUI::Widget* parent, int left, int top, int width, int height)
 {
+    // PanelEmpty is a skin Mod Config Menu itself creates. WhiteSkin is not in
+    // Kenshi's theme, and createWidget throws, which MCM reports as
+    // "custom area crashed" and then leaves the page blank.
     MyGUI::Widget* border = parent->createWidget<MyGUI::Widget>(
-        "WhiteSkin", left, top, width, height, MyGUI::Align::Default);
+        "PanelEmpty", left, top, width, height, MyGUI::Align::Default);
     if (border)
     {
-        border->setColour(MyGUI::Colour(0.45f, 0.36f, 0.24f));
         border->setNeedMouseFocus(false);
-    }
-    int innerW = width - 4;
-    int innerH = height - 4;
-    if (innerW < 1)
-    {
-        innerW = 1;
-    }
-    if (innerH < 1)
-    {
-        innerH = 1;
-    }
-    MyGUI::Widget* well = parent->createWidget<MyGUI::Widget>(
-        "WhiteSkin", left + 2, top + 2, innerW, innerH, MyGUI::Align::Default);
-    if (well)
-    {
-        well->setColour(MyGUI::Colour(0.07f, 0.06f, 0.05f));
-        well->setNeedMouseFocus(false);
     }
 }
 
-void RaiseToFront(MyGUI::Widget* widget)
+void RaiseOwnRoot()
 {
-    if (!widget)
+    if (!g_root || !g_parent || g_root->getParent() != g_parent)
     {
         return;
     }
-    MyGUI::Widget* parent = widget->getParent();
-    if (!parent)
+    try
     {
-        return;
+        g_root->detachFromWidget();
+        g_root->attachToWidget(g_parent);
+        g_root->setVisible(true);
     }
-    // Later siblings paint over earlier ones. RE_Kenshi's settings buttons are
-    // created on this pane after the custom area, so the area has to move to
-    // the front or those labels show through the selected-items header.
-    widget->detachFromWidget();
-    widget->attachToWidget(parent);
-    widget->setVisible(true);
+    catch (const std::exception& ex)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not raise the page: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not raise the page.");
+    }
+}
+
+void SafeFill()
+{
+    try
+    {
+        FillLists();
+    }
+    catch (const std::exception& ex)
+    {
+        g_filling = false;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: filling the lists failed: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        g_filling = false;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: filling the lists failed.");
+    }
 }
 
 void PrepareScroll(MyGUI::ScrollView* view)
@@ -596,39 +636,33 @@ void PrepareScroll(MyGUI::ScrollView* view)
     view->setCanvasSize(width, height);
 }
 
-void Build(MyGUI::Widget* parent)
+bool Build(MyGUI::Widget* parent)
 {
     DestroyWidgets();
     if (!parent)
     {
-        return;
+        return false;
     }
     int width = parent->getWidth();
     int height = parent->getHeight();
-    // Do not remember a size we did not build for. The page is often attached
-    // before the pane has a real layout, and latching that size meant the
-    // next frames never tried again.
+    const char* reason = "parent size";
     if (width < 80 || height < 80)
     {
-        g_width = 0;
-        g_height = 0;
-        return;
+        // The page is often attached before the pane has a layout. Drawing a
+        // fixed panel still shows the lists; the next real size rebuilds.
+        width = kFallbackWidth;
+        height = kFallbackHeight;
+        reason = "fixed fallback, parent was smaller than 80";
     }
 
     g_root = parent->createWidget<MyGUI::Widget>(
         "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch);
     if (!g_root)
     {
-        return;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: PanelEmpty root was not created (%s, %d x %d).", reason, width, height);
+        return false;
     }
-
-    MyGUI::Widget* backdrop = g_root->createWidget<MyGUI::Widget>(
-        "WhiteSkin", 0, 0, width, height, MyGUI::Align::Stretch);
-    if (backdrop)
-    {
-        backdrop->setColour(MyGUI::Colour(0.11f, 0.09f, 0.08f));
-        backdrop->setNeedMouseFocus(true);
-    }
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: built the page (%s, %d x %d).", reason, width, height);
 
     int pad = 8;
     int gap = 8;
@@ -681,8 +715,9 @@ void Build(MyGUI::Widget* parent)
 
     if (!g_searchBox || !g_available || !g_selected || !add || !remove)
     {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: a required widget was not created.");
         DestroyWidgets();
-        return;
+        return false;
     }
 
     if (g_searchBox)
@@ -711,28 +746,76 @@ void Build(MyGUI::Widget* parent)
     g_catalogCount = -1;
     g_fillRetries = 0;
     g_raiseFrames = 4;
-    FillLists();
-    RaiseToFront(parent);
-    RaiseToFront(g_root);
+    SafeFill();
+    RaiseOwnRoot();
+    g_buildFailures = 0;
+    return g_root != 0;
 }
 
-void OnFrame(float)
+bool PageMissing()
+{
+    if (!g_root || !g_parent)
+    {
+        return true;
+    }
+    if (g_root->getParent() != g_parent)
+    {
+        return true;
+    }
+    if (g_root->getWidth() < 8 || g_root->getHeight() < 8)
+    {
+        return true;
+    }
+    return false;
+}
+
+void TryBuild(const char* why)
+{
+    if (g_buildFailures >= kMaxBuildFailures)
+    {
+        return;
+    }
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: rebuilding (%s).", why ? why : "page missing");
+    bool built = false;
+    try
+    {
+        built = Build(g_parent);
+    }
+    catch (const std::exception& ex)
+    {
+        g_filling = false;
+        built = false;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: build threw: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        g_filling = false;
+        built = false;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: build threw.");
+    }
+    if (!built)
+    {
+        g_buildFailures += 1;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: build failed (%d of %d).", g_buildFailures, kMaxBuildFailures);
+    }
+}
+
+KSM_NOINLINE void OnFrameBody()
 {
     if (g_closing || g_filling || !g_parent)
     {
         return;
     }
+    try
+    {
     int width = g_parent->getWidth();
     int height = g_parent->getHeight();
-    if (!g_root)
+    if (PageMissing())
     {
-        if (width >= 80 && height >= 80)
-        {
-            Build(g_parent);
-        }
+        TryBuild("root missing, tiny, or not on this parent");
         return;
     }
-    if (width != g_width || height != g_height)
+    if (width >= 80 && height >= 80 && (width != g_width || height != g_height))
     {
         int widthDelta = width - g_width;
         int heightDelta = height - g_height;
@@ -744,15 +827,10 @@ void OnFrame(float)
         {
             heightDelta = -heightDelta;
         }
-        // Bringing the panel forward can nudge the reported size. A real
-        // resize still rebuilds. A one-pixel nudge must not, or the page
-        // would be destroyed and created on every frame.
         if (widthDelta > 8 || heightDelta > 8)
         {
-            if (width >= 80 && height >= 80)
-            {
-                Build(g_parent);
-            }
+            ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: parent size changed from %d x %d to %d x %d.", g_width, g_height, width, height);
+            TryBuild("parent resized");
             return;
         }
         g_width = width;
@@ -761,11 +839,7 @@ void OnFrame(float)
     if (g_raiseFrames > 0)
     {
         g_raiseFrames -= 1;
-        RaiseToFront(g_parent);
-        if (g_root)
-        {
-            RaiseToFront(g_root);
-        }
+        RaiseOwnRoot();
     }
     int catalogCount = 0;
     if (ksm::EnsureItemCatalog())
@@ -789,25 +863,72 @@ void OnFrame(float)
     if (g_dirty)
     {
         g_dirty = false;
-        FillLists();
+        SafeFill();
+    }
+    }
+    catch (const std::exception& ex)
+    {
+        g_filling = false;
+        g_buildFailures += 1;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: updating the page failed: %s", ex.what() ? ex.what() : "exception");
+    }
+    catch (...)
+    {
+        g_filling = false;
+        g_buildFailures += 1;
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: updating the page failed.");
     }
 }
 
-void __cdecl Attach(void*, void* parent)
+KSM_NOINLINE int SehFilter(unsigned int code)
 {
-    g_parent = static_cast<MyGUI::Widget*>(parent);
+    g_filling = false;
+    g_buildFailures = kMaxBuildFailures;
+    ksm::Logf(ksm::LOG_ERROR, "Always-Loot: system exception 0x%08X. The page will not be rebuilt until it is opened again.", code);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+KSM_NOINLINE void OnFrame(float)
+{
+    __try
+    {
+        OnFrameBody();
+    }
+    __except (SehFilter(GetExceptionCode()))
+    {
+    }
+}
+
+KSM_NOINLINE void AttachBody(MyGUI::Widget* parent)
+{
+    g_parent = parent;
+    g_buildFailures = 0;
+    g_closing = false;
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui && !g_frameHooked)
     {
         gui->eventFrameStart += MyGUI::newDelegate(OnFrame);
         g_frameHooked = true;
     }
-    Build(g_parent);
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: page shown.");
+    TryBuild("page shown");
 }
 
-void __cdecl Detach(void*)
+KSM_NOINLINE void __cdecl Attach(void*, void* parent)
+{
+    __try
+    {
+        AttachBody(static_cast<MyGUI::Widget*>(parent));
+    }
+    __except (SehFilter(GetExceptionCode()))
+    {
+    }
+}
+
+KSM_NOINLINE void DetachBody()
 {
     g_closing = true;
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: page hidden.");
     DestroyWidgets();
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui && g_frameHooked)
@@ -822,7 +943,23 @@ void __cdecl Detach(void*)
     g_raiseFrames = 0;
     g_fillRetries = 0;
     g_dirty = false;
+    g_filling = false;
     g_closing = false;
+}
+
+KSM_NOINLINE void __cdecl Detach(void*)
+{
+    __try
+    {
+        DetachBody();
+    }
+    __except (SehFilter(GetExceptionCode()))
+    {
+        g_parent = 0;
+        g_root = 0;
+        g_closing = false;
+        g_filling = false;
+    }
 }
 
 }

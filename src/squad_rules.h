@@ -167,4 +167,45 @@ inline bool KeepGearAfterTransfer(bool wantedEquip, bool equipped)
     return equipped;
 }
 
+// What the two inventory counts say after one remove and one add.
+// KEPT: the source lost `moved` and the destination gained `moved`.
+// UNCHANGED: the destination did not gain any, so a limbo stack may be put
+// back once. CREATED: the total rose, or the destination gained more than
+// the source lost. That stack must not be added or returned again.
+enum TransferBalance
+{
+    TRANSFER_KEPT = 0,
+    TRANSFER_UNCHANGED = 1,
+    TRANSFER_CREATED = 2
+};
+
+inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourceAfter, int destAfter, int moved)
+{
+    if (moved < 1)
+    {
+        return TRANSFER_CREATED;
+    }
+    int sourceLoss = sourceBefore - sourceAfter;
+    int destGain = destAfter - destBefore;
+    int before = sourceBefore + destBefore;
+    int after = sourceAfter + destAfter;
+    if (after > before || destGain > sourceLoss)
+    {
+        return TRANSFER_CREATED;
+    }
+    if (sourceLoss == moved && destGain == moved && after == before)
+    {
+        return TRANSFER_KEPT;
+    }
+    if (destGain == 0 && sourceLoss == moved && after == before - moved)
+    {
+        return TRANSFER_UNCHANGED;
+    }
+    if (destGain == 0 && sourceLoss == 0 && after == before)
+    {
+        return TRANSFER_UNCHANGED;
+    }
+    return TRANSFER_CREATED;
+}
+
 }
