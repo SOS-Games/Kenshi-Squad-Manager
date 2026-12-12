@@ -13,7 +13,6 @@
 #include "offsets.h"
 #include "squad.h"
 
-#include <kenshi/AI/AI.h>
 #include <kenshi/Building/CraftingBuilding.h>
 #include <kenshi/Building/ProductionBuilding.h>
 #include <kenshi/Character.h>
@@ -336,20 +335,7 @@ void AskToResume(Character* who, const char* benchName)
         ksm::Logf(ksm::LOG_DEBUG, "Cooking: %s resumed '%s'.", whoName, benchName);
         return;
     }
-    OrdersReceiver* orders = who->getOrdersReciever();
-    if (orders)
-    {
-        orders->setNeedGOAP();
-    }
-    AI* ai = who->getAI();
-    if (ai)
-    {
-        AITaskSytem* tasks = ai->getTaskSystem();
-        if (tasks)
-        {
-            tasks->callForUpdate(true);
-        }
-    }
+    ksm::NudgeIdleCook(who);
     if (ksm::TaskIsWork(ksm::CurrentTaskType(who)))
     {
         ksm::Logf(ksm::LOG_DEBUG, "Cooking: %s resumed '%s'.", whoName, benchName);
