@@ -6,7 +6,6 @@
 #include "jobs.h"
 #include "offsets.h"
 
-#include <kenshi/AI/AI.h>
 #include <kenshi/AI/AITaskSystem.h>
 #include <kenshi/Character.h>
 
@@ -19,6 +18,16 @@ class Tasker
 {
 public:
     TaskType key() const;
+};
+
+// Do not include AI.h either. In this header set it uses class AI before
+// declaring it, and it forward-declares CharacterMessage as a class while
+// Character.h defines that name as an enum. getTaskSystem is the same kind
+// of non-virtual import (RVA 0x268290).
+class AI
+{
+public:
+    AITaskSytem* getTaskSystem() const;
 };
 
 namespace ksm

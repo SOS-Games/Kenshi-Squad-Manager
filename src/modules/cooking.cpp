@@ -13,6 +13,22 @@
 #include "offsets.h"
 #include "squad.h"
 
+#include <kenshi/gui/InventoryGUI.h>
+
+// Examples-deps UseableStuff.h inherits InventoryLayout and names MyGUI::Widget
+// without including either. InventoryGUI.h provides both, and StorageBuilding.h
+// includes UseableStuff.h first, so this has to come before the building headers.
+// The same headers forward-declare CraftingItem and then put it in a std::deque.
+// The class body lives in the v0.5.0 tag. item is at 0x0 and progress01 at 0xC.
+class Item;
+class CraftingItem
+{
+public:
+    Item* item;
+    float endTime;
+    float progress01;
+};
+
 #include <kenshi/Building/CraftingBuilding.h>
 #include <kenshi/Building/ProductionBuilding.h>
 #include <kenshi/Character.h>
