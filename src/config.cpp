@@ -124,6 +124,7 @@ void ClampConfig(PluginConfig* config)
     config->looting.minArmorResistance = ClampDouble(config->looting.minArmorResistance, 0.0, 100.0);
     config->looting.lootRadiusM = ClampInt(config->looting.lootRadiusM, 1, 250);
     config->looting.checkIntervalMs = ClampInt(config->looting.checkIntervalMs, 100, 60000);
+    config->cooking.targetFoodCount = ClampInt(config->cooking.targetFoodCount, 1, 30);
 
     std::vector<std::string> kept;
     for (size_t i = 0; i < config->looting.alwaysLootIds.size(); ++i)
@@ -499,6 +500,24 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
         }
     }
 
+    if (!ReadSection(begin, end, "cooking", &sectionBegin, &sectionEnd, &present, error))
+    {
+        return false;
+    }
+    if (present)
+    {
+        if (!ReadBool(sectionBegin, sectionEnd, "enabled", &config->cooking.enabled, error))
+        {
+            return false;
+        }
+        double number = config->cooking.targetFoodCount;
+        if (!ReadNumber(sectionBegin, sectionEnd, "target_food_count", &number, error))
+        {
+            return false;
+        }
+        config->cooking.targetFoodCount = (int)number;
+    }
+
     ClampConfig(config);
     return true;
 }
@@ -562,6 +581,9 @@ void ApplyDefaultConfig(PluginConfig* config)
     config->unload.gear = true;
     config->unload.allowGeneralFood = false;
     config->unload.allowGeneralGear = true;
+
+    config->cooking.enabled = true;
+    config->cooking.targetFoodCount = 5;
 }
 
 bool LoadConfigFromText(const char* text, PluginConfig* config, const char** error)
@@ -850,7 +872,7 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
         AppendEscaped(&text, config.looting.alwaysLootIds[i]);
     }
     text.append("]\n    },\n    \"unload\": {\n");
-    text.append("        \"_comment\": \"Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay.\",\n");
+    text.append("        \"_comment\": \"Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, cooked food, and healing items stay. Members with a job are left alone.\",\n");
     text.append("        \"enabled\": ");
     AppendBool(&text, config.unload.enabled);
     text.append(",\n        \"food\": ");
@@ -861,6 +883,12 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     AppendBool(&text, config.unload.allowGeneralFood);
     text.append(",\n        \"allow_general_gear\": ");
     AppendBool(&text, config.unload.allowGeneralGear);
+    text.append("\n    },\n    \"cooking\": {\n");
+    text.append("        \"_comment\": \"Collect finished cooked food from your campfires and stoves into the squad. Raw input and anything still cooking stay on the fire. A full output is emptied so the cook keeps working.\",\n");
+    text.append("        \"enabled\": ");
+    AppendBool(&text, config.cooking.enabled);
+    text.append(",\n        \"target_food_count\": ");
+    AppendInt(&text, config.cooking.targetFoodCount);
     text.append("\n    }\n}\n");
 
     return WriteTextFile(path, text);

@@ -12,6 +12,7 @@
 #include "config.h"
 #include "game_read.h"
 #include "items.h"
+#include "jobs.h"
 #include "log.h"
 #include "offsets.h"
 #include "squad.h"
@@ -24,8 +25,6 @@
 #include <kenshi/Globals.h>
 #include <kenshi/Inventory.h>
 #include <kenshi/Item.h>
-#include <kenshi/MedicalSystem.h>
-#include <kenshi/RaceData.h>
 #include <kenshi/RootObject.h>
 #include <kenshi/Town.h>
 #include <kenshi/util/lektor.h>
@@ -38,6 +37,27 @@ namespace
 {
 
 static const int kMaxMoves = 4;
+
+Character* g_jobSkip[128];
+int g_jobSkipCount = 0;
+
+bool LoggedJobSkip(Character* who)
+{
+    for (int i = 0; i < g_jobSkipCount; ++i)
+    {
+        if (g_jobSkip[i] == who)
+        {
+            return true;
+        }
+    }
+    if (g_jobSkipCount < 128)
+    {
+        g_jobSkip[g_jobSkipCount] = who;
+        g_jobSkipCount += 1;
+        return false;
+    }
+    return true;
+}
 static const int kMaxAttempts = 16;
 static const int kMaxCargo = 64;
 static const int kMaxBins = 24;
@@ -75,43 +95,6 @@ struct TypeNote
     GameData* data;
     int count;
 };
-
-float HungerOf(Character* who)
-{
-    if (!who)
-    {
-        return 300.0f;
-    }
-    MedicalSystem* medical = who->getMedical();
-    if (!medical)
-    {
-        return 300.0f;
-    }
-    float hunger = ksm::ReadFloat(medical, ksm::kMedicalHunger);
-    if (hunger < 0.0f)
-    {
-        return 0.0f;
-    }
-    if (hunger > 300.0f)
-    {
-        return 300.0f;
-    }
-    return hunger;
-}
-
-bool EatsFood(Character* who, bool skeleton)
-{
-    if (!who || skeleton || !who->isValid())
-    {
-        return false;
-    }
-    RaceData* race = who->getRace();
-    if (!race || ksm::ReadU8(race, ksm::kRaceRobot) != 0 || ksm::ReadFloat(race, ksm::kRaceHungerRate) <= 0.0f)
-    {
-        return false;
-    }
-    return true;
-}
 
 bool IsOutpostTown(TownBase* town)
 {
@@ -617,7 +600,7 @@ int StackQuantity(Item* item)
     return quantity;
 }
 
-int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSettings& settings, const FeedingSettings& feeding, Bin* bins, int binCount, int budget, int cursor, TypeNote* notes)
+int UnloadMember(Character* who, const UnloadSettings& settings, Bin* bins, int binCount, int budget, int cursor, TypeNote* notes)
 {
     if (!who || !who->isValid() || budget <= 0)
     {
@@ -631,10 +614,6 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
         return 0;
     }
 
-    bool eats = EatsFood(who, skeleton);
-    bool pack = animal && ksm::IsPackAnimal(who);
-    int keepFood = ksm::CarryFoodKeep(pack, eats, HungerOf(who), feeding.hungerThreshold, feeding.humanDonorReserve, feeding.targetFoodCount);
-    int keptFood = 0;
     int moved = 0;
     int attempts = 0;
     int offset = cursor % scan.count;
@@ -687,24 +666,15 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
             continue;
         }
 
+        bool edible = kind == CARGO_FOOD && ksm::IsEdibleFood(item);
+        bool rawOrIngredient = kind == CARGO_FOOD || kind == CARGO_INGREDIENT;
+        if (!ksm::ShouldUnloadItem(false, edible, rawOrIngredient, kind == CARGO_GEAR, settings.food, settings.gear))
+        {
+            continue;
+        }
+
         int quantity = StackQuantity(item);
         int howMany = quantity;
-        int reserveOnThis = 0;
-        if (kind == CARGO_FOOD && ksm::IsCookedFood(item, who))
-        {
-            int room = keepFood - keptFood;
-            if (room < 0)
-            {
-                room = 0;
-            }
-            if (quantity <= room)
-            {
-                keptFood += quantity;
-                continue;
-            }
-            reserveOnThis = room;
-            howMany = quantity - room;
-        }
 
         bool allowGeneral = kind == CARGO_GEAR ? settings.allowGeneralGear : settings.allowGeneralFood;
         std::string itemName;
@@ -753,7 +723,6 @@ int UnloadMember(Character* who, bool animal, bool skeleton, const UnloadSetting
         {
             g_binCursor = dest.binIndex + 1;
         }
-        keptFood += reserveOnThis;
         moved += 1;
         const char* what = "item";
         if (kind == CARGO_FOOD)
@@ -883,7 +852,17 @@ void UnloadModule::tick(const TickContext& ctx)
         {
             continue;
         }
-        int moved = UnloadMember(who, member.animal, member.skeleton, settings, ctx.config->feeding, bins, binCount, budget, cursor_, notes);
+        if (ksm::CharacterHasWork(who))
+        {
+            if (!LoggedJobSkip(who))
+            {
+                std::string name = who->getName();
+                const char* label = name.empty() ? "someone" : name.c_str();
+                ksm::Logf(ksm::LOG_DEBUG, "Unload: skipped %s, has a job", label);
+            }
+            continue;
+        }
+        int moved = UnloadMember(who, settings, bins, binCount, budget, cursor_, notes);
         budget -= moved;
         if (ksm::TransfersHalted(ksm::XFER_UNLOAD))
         {

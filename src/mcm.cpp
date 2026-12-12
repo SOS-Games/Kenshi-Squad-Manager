@@ -61,6 +61,8 @@ enum Bind
     B_UNLOAD_FOOD,
     B_UNLOAD_GEAR,
     B_UNLOAD_GENERAL_FOOD,
+    B_COOKING,
+    B_COOK_TARGET,
     B_COUNT
 };
 
@@ -129,6 +131,7 @@ int __cdecl GetBool(void* ud, int* out)
     case B_UNLOAD_FOOD: value = config->unload.food; break;
     case B_UNLOAD_GEAR: value = config->unload.gear; break;
     case B_UNLOAD_GENERAL_FOOD: value = config->unload.allowGeneralFood; break;
+    case B_COOKING: value = config->cooking.enabled; break;
     default: return 1;
     }
     *out = value ? 1 : 0;
@@ -170,6 +173,7 @@ int __cdecl SetBool(void* ud, int value, char* err, unsigned errSize)
     case B_UNLOAD_FOOD: config->unload.food = flag; break;
     case B_UNLOAD_GEAR: config->unload.gear = flag; break;
     case B_UNLOAD_GENERAL_FOOD: config->unload.allowGeneralFood = flag; break;
+    case B_COOKING: config->cooking.enabled = flag; break;
     default:
         if (err && errSize > 0)
         {
@@ -204,6 +208,7 @@ int __cdecl GetInt(void* ud, int* out)
     case B_GRADE: *out = config->looting.minStockpileGrade; break;
     case B_LOOT_RADIUS: *out = config->looting.lootRadiusM; break;
     case B_LOOT_INTERVAL: *out = config->looting.checkIntervalMs; break;
+    case B_COOK_TARGET: *out = config->cooking.targetFoodCount; break;
     default: return 1;
     }
     return 0;
@@ -231,6 +236,7 @@ int __cdecl SetInt(void* ud, int value, char* err, unsigned errSize)
     case B_GRADE: config->looting.minStockpileGrade = value; break;
     case B_LOOT_RADIUS: config->looting.lootRadiusM = value; break;
     case B_LOOT_INTERVAL: config->looting.checkIntervalMs = value; break;
+    case B_COOK_TARGET: config->cooking.targetFoodCount = value; break;
     default:
         if (err && errSize > 0)
         {
@@ -326,7 +332,7 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
     api->beginMod(api, "KenshiSquadManager", "Kenshi Squad Manager", 0, 0);
     if (api->version >= 2 && api->info)
     {
-        api->info(api, "Automates the squad you currently have selected: combat, healing, feeding, looting, and unloading at your outposts. Settings save to mod-config.json.");
+        api->info(api, "Automates the squad you currently have selected: combat, healing, feeding, looting, unloading at your outposts, and collecting cooked food from campfires. Settings save to mod-config.json.");
     }
 
     api->section(api, "General");
@@ -385,9 +391,13 @@ extern "C" __declspec(dllexport) void MCM_Describe(MCM_Api* api)
 
     api->section(api, "Outpost unloading");
     AddToggle(api, "Unload at outposts", "When this squad is inside one of your outposts, move items into your storage there. Houses you own in NPC towns are left alone.", B_UNLOAD, "1");
-    AddToggle(api, "Unload food and ingredients", "Raw meat, food, and crafting ingredients go into a matching box, such as a meat barrel. They are not put in a camp chest while that box exists.", B_UNLOAD_FOOD, "1");
+    AddToggle(api, "Unload food and ingredients", "Raw meat and crafting ingredients from pack animals and members with no job go into a matching box, such as a meat barrel. Cooked food stays on the squad. Anyone with a job is left alone.", B_UNLOAD_FOOD, "1");
     AddToggle(api, "Unload weapons and armour", "Unequipped weapons and armour go into a matching box, or into general storage when no box accepts them.", B_UNLOAD_GEAR, "1");
     AddToggle(api, "Allow general storage fallback", "Off: food and ingredients stay on the animal unless a matching box accepts them. A full matching box is not a reason to use the camp chest. On: food with no matching box may use general storage. Weapons and armour still use general storage when no weapon or armour box accepts them.", B_UNLOAD_GENERAL_FOOD, "0");
+
+    api->section(api, "Cooking");
+    AddToggle(api, "Collect cooked food", "Take finished food from your campfires and stoves and put it on squad members. Raw meat and anything still cooking stay on the fire. A full output is emptied so the cook keeps working.", B_COOKING, "1");
+    AddInt(api, "Cooked food target", "Cooked food to keep on each member who eats. Extra from a full campfire goes to a pack animal or the cook.", B_COOK_TARGET, 1, 30, "5");
 
     api->section(api, "Logging");
     AddToggle(api, "Debug logging", "Extra lines in RE_Kenshi_log.txt.", B_DEBUG, "0");

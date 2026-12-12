@@ -43,25 +43,6 @@ inline int DonorFoodReserve(bool animal, bool eats, float hunger, int threshold,
     return keep;
 }
 
-// Food left in pockets when unloading at an outpost. Each eater keeps the
-// target count. A pack animal keeps the donor reserve.
-inline int CarryFoodKeep(bool animal, bool eats, float hunger, int threshold, int humanReserve, int target)
-{
-    if (!eats)
-    {
-        return 0;
-    }
-    if (animal)
-    {
-        return DonorFoodReserve(true, eats, hunger, threshold, humanReserve, target);
-    }
-    if (target < 1)
-    {
-        return 1;
-    }
-    return target;
-}
-
 // cut and blunt are the resistance numbers Kenshi stores on the armour, the
 // same figures the tooltip shows as percents. minimum <= 0 keeps every piece.
 // A resistance below 0 counts as 0. The average has to reach minimum.
@@ -295,6 +276,173 @@ inline StorageChoice ChooseStorage(bool specializedAccepts, bool specializedHasR
         return STORAGE_GENERAL;
     }
     return STORAGE_NONE;
+}
+
+// Kenshi TaskType values from KenshiLib Enums.h. A character with any
+// assigned job is left loaded. These are the haul, craft, and machine
+// tasks that also count when they are only the current order.
+static const int TASK_BUILD = 2;
+static const int TASK_PICKUP = 3;
+static const int TASK_JOB_REPAIR_ROBOT = 57;
+static const int TASK_JOB_MEDIC = 58;
+static const int TASK_ADD_MATERIALS = 71;
+static const int TASK_OPERATE_MACHINERY = 87;
+static const int TASK_DELIVER_RESOURCES = 88;
+static const int TASK_KEEP_RUNNING = 89;
+static const int TASK_UNJAM_ALL = 90;
+static const int TASK_UNJAM = 91;
+static const int TASK_COLLECT_OUTPUT = 92;
+static const int TASK_FILL_MACHINE = 93;
+static const int TASK_WANT_FILL = 94;
+static const int TASK_REPAIR = 95;
+static const int TASK_DISMANTLE = 96;
+static const int TASK_TRAINING_DUMMY = 97;
+static const int TASK_EMPTY_OUTPUTS = 113;
+static const int TASK_DROP_RESOURCES = 114;
+static const int TASK_FIND_MATERIALS = 115;
+static const int TASK_OPERATE_STORAGE = 124;
+static const int TASK_JOB_BUILDER = 125;
+static const int TASK_TURRET = 149;
+static const int TASK_PROSPECTING = 150;
+static const int TASK_EMPTYING_MACHINE = 151;
+static const int TASK_OPERATE_AUTOMATIC = 152;
+static const int TASK_PUT_LOOT_AWAY = 184;
+static const int TASK_AUTO_MINE = 189;
+static const int TASK_AUTO_MINE_PRETEND = 190;
+static const int TASK_PRETEND_OPERATE = 221;
+static const int TASK_TURRET_BUILDING = 222;
+static const int TASK_TURRET_JOB = 234;
+static const int TASK_LOOT_RESOURCES = 241;
+static const int TASK_COLLECT_BUILD_MATS = 247;
+static const int TASK_SPLINT_JOB = 250;
+
+inline bool TaskIsWork(int task)
+{
+    switch (task)
+    {
+    case TASK_BUILD:
+    case TASK_PICKUP:
+    case TASK_JOB_REPAIR_ROBOT:
+    case TASK_JOB_MEDIC:
+    case TASK_ADD_MATERIALS:
+    case TASK_OPERATE_MACHINERY:
+    case TASK_DELIVER_RESOURCES:
+    case TASK_KEEP_RUNNING:
+    case TASK_UNJAM_ALL:
+    case TASK_UNJAM:
+    case TASK_COLLECT_OUTPUT:
+    case TASK_FILL_MACHINE:
+    case TASK_WANT_FILL:
+    case TASK_REPAIR:
+    case TASK_DISMANTLE:
+    case TASK_TRAINING_DUMMY:
+    case TASK_EMPTY_OUTPUTS:
+    case TASK_DROP_RESOURCES:
+    case TASK_FIND_MATERIALS:
+    case TASK_OPERATE_STORAGE:
+    case TASK_JOB_BUILDER:
+    case TASK_TURRET:
+    case TASK_PROSPECTING:
+    case TASK_EMPTYING_MACHINE:
+    case TASK_OPERATE_AUTOMATIC:
+    case TASK_PUT_LOOT_AWAY:
+    case TASK_AUTO_MINE:
+    case TASK_AUTO_MINE_PRETEND:
+    case TASK_PRETEND_OPERATE:
+    case TASK_TURRET_BUILDING:
+    case TASK_TURRET_JOB:
+    case TASK_LOOT_RESOURCES:
+    case TASK_COLLECT_BUILD_MATS:
+    case TASK_SPLINT_JOB:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// permajobCount > 0 is an assigned job, including cooking. A haul or craft
+// order blocks unloading even when nothing is pinned to the jobs list.
+inline bool BlocksUnload(int permajobCount, int currentTask)
+{
+    if (permajobCount > 0)
+    {
+        return true;
+    }
+    return TaskIsWork(currentTask);
+}
+
+// Cooked food stays in pockets. Raw ingredients and unequipped gear leave
+// only when this character has no job and that category is enabled.
+inline bool ShouldUnloadItem(bool hasJob, bool edible, bool rawOrIngredient, bool gear, bool unloadFood, bool unloadGear)
+{
+    if (hasJob || edible)
+    {
+        return false;
+    }
+    if (rawOrIngredient)
+    {
+        return unloadFood;
+    }
+    if (gear)
+    {
+        return unloadGear;
+    }
+    return false;
+}
+
+// Feeding may share cooked food from someone who is working. It may not
+// take the raw meat or ingredients that job is carrying.
+inline bool FeedingMayTake(bool donorHasJob, bool rawOrIngredient)
+{
+    if (donorHasJob && rawOrIngredient)
+    {
+        return false;
+    }
+    return true;
+}
+
+// 0 eater under the target, 1 pack animal, 2 the cook assigned to this
+// fire, 3 anyone else with room. Eaters under the target come first.
+// A full output continues into the later roles so the slot is cleared.
+inline int PickCookRecipient(const int* food, const int* role, const int* room, int count, int target, bool emptyFullOutput)
+{
+    if (!food || !role || !room || count <= 0)
+    {
+        return -1;
+    }
+    if (target < 1)
+    {
+        target = 1;
+    }
+    int best = -1;
+    int bestFood = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        if (!room[i] || role[i] != 0 || food[i] >= target)
+        {
+            continue;
+        }
+        if (best < 0 || food[i] < bestFood)
+        {
+            best = i;
+            bestFood = food[i];
+        }
+    }
+    if (best >= 0 || !emptyFullOutput)
+    {
+        return best;
+    }
+    for (int pass = 1; pass <= 3; ++pass)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            if (room[i] && role[i] == pass)
+            {
+                return i;
+            }
+        }
+    }
+    return -1;
 }
 
 }
