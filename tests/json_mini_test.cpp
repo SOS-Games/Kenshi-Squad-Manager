@@ -113,6 +113,8 @@ void TestShippedConfig()
     Expect(config.unload.enabled && config.unload.food && config.unload.gear, "shipped unload on");
     Expect(!config.unload.allowGeneralFood, "food does not fall back to general storage");
     Expect(config.unload.allowGeneralGear, "gear may use general storage");
+    Expect(config.cooking.enabled, "shipped cooking on");
+    Expect(config.cooking.targetFoodCount == 5, "shipped cooked food target");
     Expect(config.looting.lootRadiusM == 30, "shipped loot radius");
     Expect(config.looting.checkIntervalMs == 1500, "shipped loot interval");
     Expect(config.looting.alwaysLootIds.empty(), "shipped whitelist empty");
@@ -190,6 +192,7 @@ void TestFeedingLootingConfig()
     Expect(loaded.looting.minArmorResistance == 10.0, "save keeps armour floor");
     Expect(loaded.unload.enabled && loaded.unload.food && loaded.unload.gear, "save keeps unload");
     Expect(!loaded.unload.allowGeneralFood && loaded.unload.allowGeneralGear, "save keeps storage fallback");
+    Expect(loaded.cooking.enabled && loaded.cooking.targetFoodCount == 5, "save keeps cooking");
     FILE* saved = fopen(path, "rb");
     Expect(saved != 0, "saved file can be opened");
     if (saved)
@@ -256,6 +259,9 @@ void TestFeedingLootingConfig()
     Expect(floor.looting.minArmorResistance == 100.0, "armour floor clamps high");
     Expect(ksm::LoadConfigFromText("{\"unload\": {\"enabled\": false, \"food\": false}}", &floor, &error), "load unload");
     Expect(!floor.unload.enabled && !floor.unload.food && floor.unload.gear, "unload toggles load and the missing one stays on");
+    Expect(floor.cooking.enabled && floor.cooking.targetFoodCount == 5, "missing cooking settings stay on");
+    Expect(ksm::LoadConfigFromText("{\"cooking\": {\"enabled\": false, \"target_food_count\": 99}}", &floor, &error), "load cooking");
+    Expect(!floor.cooking.enabled && floor.cooking.targetFoodCount == 30, "cooking target clamps high");
 }
 
 void TestGradeBands()
@@ -308,10 +314,29 @@ void TestSquadRules()
     Expect(ksm::DonorFoodReserve(true, true, 250.0f, 220, 1, 2) == 0, "a full pack animal keeps nothing");
     Expect(ksm::DonorFoodReserve(true, true, 180.0f, 220, 1, 2) == 2, "a hungry pack animal keeps the target");
     Expect(ksm::DonorFoodReserve(false, false, 100.0f, 220, 1, 2) == 1, "a human who does not eat still keeps the reserve");
-    Expect(ksm::CarryFoodKeep(false, true, 180.0f, 220, 1, 2) == 2, "an eater keeps the target when unloading");
-    Expect(ksm::CarryFoodKeep(true, true, 250.0f, 220, 1, 2) == 0, "a full pack animal unloads its food");
-    Expect(ksm::CarryFoodKeep(true, true, 180.0f, 220, 1, 2) == 2, "a hungry pack animal keeps the target when unloading");
-    Expect(ksm::CarryFoodKeep(false, false, 100.0f, 220, 1, 2) == 0, "someone who does not eat does not keep food");
+    Expect(ksm::TaskIsWork(ksm::TASK_OPERATE_MACHINERY), "operating a machine is work");
+    Expect(ksm::TaskIsWork(ksm::TASK_DELIVER_RESOURCES), "hauling resources is work");
+    Expect(!ksm::TaskIsWork(14), "standing idle is not a job");
+    Expect(ksm::BlocksUnload(1, 14), "an assigned job blocks unloading");
+    Expect(!ksm::BlocksUnload(0, 14), "idle with no job can be unloaded");
+    Expect(ksm::BlocksUnload(0, ksm::TASK_PICKUP), "carrying for a job blocks unloading");
+    Expect(!ksm::ShouldUnloadItem(true, false, true, false, true, true), "a worker's raw meat stays");
+    Expect(!ksm::ShouldUnloadItem(false, true, true, false, true, true), "cooked food stays on hand");
+    Expect(ksm::ShouldUnloadItem(false, false, true, false, true, true), "raw meat from someone without a job is stored");
+    Expect(!ksm::ShouldUnloadItem(false, false, false, true, true, false), "gear stays when gear unloading is off");
+    Expect(!ksm::FeedingMayTake(true, true), "feeding does not take raw food from a worker");
+    Expect(ksm::FeedingMayTake(true, false), "feeding can still share cooked food from a worker");
+    Expect(ksm::FeedingMayTake(false, true), "raw food from someone without a job is not a worker meal");
+    int cookFood[3] = { 4, 0, 5 };
+    int cookRole[3] = { 0, 0, 1 };
+    int cookRoom[3] = { 1, 1, 1 };
+    Expect(ksm::PickCookRecipient(cookFood, cookRole, cookRoom, 3, 5, false) == 1, "cooked food goes to the member with the least");
+    cookFood[0] = 5;
+    cookFood[1] = 5;
+    Expect(ksm::PickCookRecipient(cookFood, cookRole, cookRoom, 3, 5, false) == -1, "a campfire that is not full stays when everyone has enough");
+    Expect(ksm::PickCookRecipient(cookFood, cookRole, cookRoom, 3, 5, true) == 2, "a full campfire overflows onto a pack animal");
+    cookRole[2] = 2;
+    Expect(ksm::PickCookRecipient(cookFood, cookRole, cookRoom, 3, 5, true) == 2, "a full campfire overflows onto the cook when no pack animal has room");
 
     Expect(!ksm::ArmorMeetsMinimum(0.0f, 4.0f, 10.0f), "a bandana is under the armour floor");
     Expect(!ksm::ArmorMeetsMinimum(8.0f, 4.0f, 10.0f), "a rag shirt is under the armour floor");

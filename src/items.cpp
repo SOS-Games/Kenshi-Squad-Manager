@@ -461,9 +461,9 @@ bool HasRoomFor(Character* who, Item* item)
     return InventoryRoom(who->getInventory(), data);
 }
 
-bool IsCookedFood(Item* item, Character* who)
+bool IsEdibleFood(Item* item)
 {
-    if (!item || !who || !who->isValid())
+    if (!item)
     {
         return false;
     }
@@ -493,6 +493,15 @@ bool IsCookedFood(Item* item, Character* who)
     // whose charges are spent, is empty.
     float fullCharges = ReadFloat(item, kItemFullCharges);
     if (fullCharges > 0.0f && ReadFloat(item, kItemCharges) <= 0.0f && !item->isGoodFood())
+    {
+        return false;
+    }
+    return true;
+}
+
+bool IsCookedFood(Item* item, Character* who)
+{
+    if (!IsEdibleFood(item) || !who || !who->isValid())
     {
         return false;
     }
@@ -889,9 +898,9 @@ bool TakeOff(Character* who, Item* item)
     return true;
 }
 
-bool g_halted[4] = { false, false, false, false };
-int g_stacks[4] = { 0, 0, 0, 0 };
-int g_units[4] = { 0, 0, 0, 0 };
+bool g_halted[5] = { false, false, false, false, false };
+int g_stacks[5] = { 0, 0, 0, 0, 0 };
+int g_units[5] = { 0, 0, 0, 0, 0 };
 
 const char* ChannelName(int channel)
 {
@@ -907,14 +916,18 @@ const char* ChannelName(int channel)
     {
         return "Looting";
     }
+    if (channel == XFER_COOK)
+    {
+        return "Cooking";
+    }
     return "Unload";
 }
 
 int ChannelIndex(int channel)
 {
-    if (channel < 0 || channel > XFER_UNLOAD)
+    if (channel < 0 || channel > XFER_COOK)
     {
-        return XFER_UNLOAD;
+        return XFER_COOK;
     }
     return channel;
 }

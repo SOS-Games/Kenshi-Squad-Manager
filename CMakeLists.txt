@@ -94,6 +94,7 @@ add_library(KenshiSquadManager SHARED
     src/modules/feeding.cpp
     src/modules/looting.cpp
     src/modules/unload.cpp
+    src/modules/cooking.cpp
     src/mcm.cpp
     src/mcm_loot.cpp
     src/plugin.cpp

@@ -53,11 +53,16 @@
         "always_loot_ids": []
     },
     "unload": {
-        "_comment": "Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, carry food, and healing items stay. allow_general_food is off so meat stays on the animal unless a matching box accepts it. allow_general_gear lets weapons and armour use a camp chest when no weapon or armour box accepts them.",
+        "_comment": "Only while the selected squad is inside one of your outposts. Owned houses in NPC towns are not outposts. Equipped gear, cooked food, and healing items stay. Members with a job are left alone. allow_general_food is off so raw meat stays on a pack animal unless a matching box accepts it. allow_general_gear lets weapons and armour use a camp chest when no weapon or armour box accepts them.",
         "enabled": true,
         "food": true,
         "gear": true,
         "allow_general_food": false,
         "allow_general_gear": true
+    },
+    "cooking": {
+        "_comment": "Collect finished cooked food from your campfires and stoves into the squad. Raw input and anything still cooking stay on the fire. A full output is emptied so the cook keeps working.",
+        "enabled": true,
+        "target_food_count": 5
     }
 }

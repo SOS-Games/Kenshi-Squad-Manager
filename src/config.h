@@ -83,6 +83,14 @@ struct UnloadSettings
     bool allowGeneralGear;
 };
 
+// Collects finished cooked food from player campfires and stoves into the
+// squad. It does not cook, and it does not take raw input.
+struct CookingSettings
+{
+    bool enabled;
+    int targetFoodCount;
+};
+
 struct PluginConfig
 {
     bool enabled;
@@ -99,6 +107,7 @@ struct PluginConfig
     FeedingSettings feeding;
     LootingSettings looting;
     UnloadSettings unload;
+    CookingSettings cooking;
 };
 
 namespace ksm

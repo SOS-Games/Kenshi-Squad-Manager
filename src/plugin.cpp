@@ -4,6 +4,7 @@
 #include "log.h"
 #include "module.h"
 #include "modules/combat.h"
+#include "modules/cooking.h"
 #include "modules/feeding.h"
 #include "modules/healing.h"
 #include "modules/looting.h"
@@ -43,8 +44,9 @@ HealingModule g_healing;
 FeedingModule g_feeding;
 LootingModule g_looting;
 UnloadModule g_unload;
-IModule* g_modules[5] = { &g_combat, &g_healing, &g_feeding, &g_looting, &g_unload };
-static const int kModuleCount = 5;
+CookingModule g_cooking;
+IModule* g_modules[6] = { &g_combat, &g_healing, &g_feeding, &g_looting, &g_unload, &g_cooking };
+static const int kModuleCount = 6;
 
 typedef void (*UpdateFn)(PlayerInterface*);
 UpdateFn g_originalUpdate = 0;
@@ -163,7 +165,7 @@ void ApplyLoadedConfig(PluginConfig config)
     {
         g_modules[i]->onConfigLoaded(g_config);
     }
-    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d feeding=%d looting=%d unload=%d debug=%d.",
+    ksm::Logf(ksm::LOG_INFO, "Settings loaded. enabled=%d tick=%dms combat=%d healing=%d feeding=%d looting=%d unload=%d cooking=%d debug=%d.",
         g_config.enabled ? 1 : 0,
         g_config.tickIntervalMs,
         g_config.combat.enabled ? 1 : 0,
@@ -171,6 +173,7 @@ void ApplyLoadedConfig(PluginConfig config)
         g_config.feeding.enabled ? 1 : 0,
         g_config.looting.enabled ? 1 : 0,
         g_config.unload.enabled ? 1 : 0,
+        g_config.cooking.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
     const char* lootShown = (g_lootFromFile && g_lootPath[0]) ? g_lootPath : (g_configPath[0] ? g_configPath : "(no path)");
     ksm::Logf(ksm::LOG_INFO, "Always-Loot: loaded %d saved items from %s.",
@@ -451,7 +454,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.7 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.8 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");
@@ -464,5 +467,5 @@ __declspec(dllexport) void startPlugin()
         ksm::Logf(ksm::LOG_ERROR, "Could not hook the player update. Squad automation will stay inactive.");
         return;
     }
-    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat, healing, feeding, looting, and outpost unloading run on a timer. No hotkeys.");
+    ksm::Logf(ksm::LOG_INFO, "Watching the selected squad. Combat, healing, feeding, looting, outpost unloading, and campfire collection run on a timer. No hotkeys.");
 }

@@ -5,6 +5,7 @@
 #include "config.h"
 #include "game_read.h"
 #include "items.h"
+#include "jobs.h"
 #include "log.h"
 #include "offsets.h"
 #include "squad.h"
@@ -312,6 +313,22 @@ void FeedingModule::tick(const TickContext& ctx)
                 break;
             }
             g_seenNoSpare[hungry] = false;
+            if (!ksm::IsCookedFood(best.item, who))
+            {
+                bool job = ksm::CharacterHasWork(squad.members[donor].character);
+                const char* reason = "The food found is raw, not cooked.";
+                if (!ksm::FeedingMayTake(job, true))
+                {
+                    reason = "That member has a job, so raw food stays with them.";
+                }
+                LogDonorSkip(hungry, donor, hunger[hungry], hunger[donor], reason, best.edible, 0, best.spare);
+                if (skippedCount < kMaxSquadMembers)
+                {
+                    skipped[skippedCount] = donor;
+                    skippedCount += 1;
+                }
+                continue;
+            }
             if (best.usedGameList)
             {
                 ksm::Logf(ksm::LOG_DEBUG, "Feeding: inventory walk missed cooked food for hunger %.0f; using the game food list.", hunger[hungry]);

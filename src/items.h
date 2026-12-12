@@ -21,6 +21,9 @@ void VisitCharacterItems(Character* who, ItemFn fn, void* user);
 bool IsPackAnimal(Character* who);
 bool HasRoomFor(Character* who, Item* item);
 
+// Cooked or otherwise edible food. Raw meat (ITEM_FOOD_RESTRICTED) is not.
+// This does not ask whether a particular race can eat it.
+bool IsEdibleFood(Item* item);
 // Cooked food is ITEM_FOOD (or the game's food data) with nutrition left,
 // that this race can eat. ITEM_FOOD_RESTRICTED is raw meat and is skipped.
 bool IsCookedFood(Item* item, Character* who);
@@ -64,7 +67,8 @@ enum TransferChannel
     XFER_FEED = 0,
     XFER_HEAL = 1,
     XFER_LOOT = 2,
-    XFER_UNLOAD = 3
+    XFER_UNLOAD = 3,
+    XFER_COOK = 4
 };
 
 bool TransfersHalted(int channel);
