@@ -109,6 +109,9 @@ void NormalizeConfig(PluginConfig* config);
 bool LoadConfigFromText(const char* text, PluginConfig* config, const char** error);
 bool LoadConfigFile(const char* path, PluginConfig* config, const char** error);
 bool SaveConfigFile(const char* path, const PluginConfig& config);
+// always-loot.json, next to mod-config.json. Only this plugin writes it.
+bool SaveWhitelistFile(const char* path, const std::vector<std::string>& ids);
+bool LoadWhitelistFile(const char* path, std::vector<std::string>* ids, const char** error);
 // Combines mtime and size. *exists is false when the file cannot be stat'd.
 bool ConfigStamp(const char* path, long long* stamp, bool* exists);
 

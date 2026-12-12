@@ -28,6 +28,8 @@ namespace
 {
 
 char g_configPath[MAX_PATH];
+char g_lootPath[MAX_PATH];
+bool g_lootFromFile = false;
 PluginConfig g_config;
 bool g_haveConfig = false;
 bool g_allowEmptyWhitelist = false;
@@ -46,6 +48,9 @@ static const int kModuleCount = 5;
 
 typedef void (*UpdateFn)(PlayerInterface*);
 UpdateFn g_originalUpdate = 0;
+
+void RememberLootPath();
+void OverlayWhitelist(PluginConfig* config);
 
 void RememberConfigPath(HMODULE module)
 {
@@ -73,6 +78,69 @@ void RememberConfigPath(HMODULE module)
     }
     memcpy(g_configPath, modulePath, (size_t)lastSlash + 1);
     memcpy(g_configPath + lastSlash + 1, fileName, (size_t)nameLength + 1);
+    RememberLootPath();
+}
+
+void RememberLootPath()
+{
+    g_lootPath[0] = 0;
+    int lastSlash = -1;
+    for (int i = 0; g_configPath[i]; ++i)
+    {
+        if (g_configPath[i] == '\\' || g_configPath[i] == '/')
+        {
+            lastSlash = i;
+        }
+    }
+    const char* fileName = "always-loot.json";
+    int nameLength = (int)strlen(fileName);
+    if (lastSlash < 0 || lastSlash + 1 + nameLength >= MAX_PATH)
+    {
+        return;
+    }
+    memcpy(g_lootPath, g_configPath, (size_t)lastSlash + 1);
+    memcpy(g_lootPath + lastSlash + 1, fileName, (size_t)nameLength + 1);
+}
+
+void OverlayWhitelist(PluginConfig* config)
+{
+    g_lootFromFile = false;
+    if (!config || !g_lootPath[0])
+    {
+        return;
+    }
+    long long stamp = 0;
+    bool exists = false;
+    if (!ksm::ConfigStamp(g_lootPath, &stamp, &exists))
+    {
+        return;
+    }
+    if (exists)
+    {
+        std::vector<std::string> ids;
+        const char* error = 0;
+        if (!ksm::LoadWhitelistFile(g_lootPath, &ids, &error))
+        {
+            ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not read %s (%s).", g_lootPath, error ? error : "unknown");
+            return;
+        }
+        config->looting.alwaysLootIds.swap(ids);
+        g_lootFromFile = true;
+        return;
+    }
+    if (config->looting.alwaysLootIds.empty())
+    {
+        return;
+    }
+    if (ksm::SaveWhitelistFile(g_lootPath, config->looting.alwaysLootIds))
+    {
+        g_lootFromFile = true;
+        ksm::Logf(ksm::LOG_INFO, "Always-Loot: migrated %d ids to %s.", (int)config->looting.alwaysLootIds.size(), g_lootPath);
+    }
+    else
+    {
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: could not migrate ids to %s.", g_lootPath);
+    }
 }
 
 void ApplyLoadedConfig(PluginConfig config)
@@ -104,9 +172,10 @@ void ApplyLoadedConfig(PluginConfig config)
         g_config.looting.enabled ? 1 : 0,
         g_config.unload.enabled ? 1 : 0,
         g_config.debugLogging ? 1 : 0);
+    const char* lootShown = (g_lootFromFile && g_lootPath[0]) ? g_lootPath : (g_configPath[0] ? g_configPath : "(no path)");
     ksm::Logf(ksm::LOG_INFO, "Always-Loot: loaded %d saved items from %s.",
         (int)g_config.looting.alwaysLootIds.size(),
-        g_configPath[0] ? g_configPath : "(no path)");
+        lootShown);
     if (g_config.migratedDebug && g_configPath[0])
     {
         g_config.settingsVersion = 1;
@@ -143,6 +212,7 @@ void ReloadConfig()
     {
         PluginConfig defaults;
         ksm::ApplyDefaultConfig(&defaults);
+        OverlayWhitelist(&defaults);
         ApplyLoadedConfig(defaults);
         ksm::Logf(ksm::LOG_WARN, "mod-config.json was not found next to the plugin. Using defaults.");
         return;
@@ -160,6 +230,7 @@ void ReloadConfig()
         }
         return;
     }
+    OverlayWhitelist(&loaded);
     ApplyLoadedConfig(loaded);
 }
 
@@ -261,6 +332,7 @@ void SetConfigPath(const char* path)
     }
     memcpy(g_configPath, path, length);
     g_configPath[length] = 0;
+    RememberLootPath();
 }
 
 void AllowEmptyWhitelist(bool allow)
@@ -279,7 +351,17 @@ void CommitLiveConfig()
     if (!g_allowEmptyWhitelist && g_config.looting.alwaysLootIds.empty())
     {
         bool restored = false;
-        if (g_configPath[0])
+        if (g_lootPath[0])
+        {
+            std::vector<std::string> saved;
+            const char* lootError = 0;
+            if (LoadWhitelistFile(g_lootPath, &saved, &lootError) && !saved.empty())
+            {
+                g_config.looting.alwaysLootIds.swap(saved);
+                restored = true;
+            }
+        }
+        if (!restored && g_configPath[0])
         {
             PluginConfig disk;
             const char* error = 0;
@@ -304,23 +386,41 @@ void CommitLiveConfig()
     {
         Logf(LOG_ERROR, "Could not write mod-config.json.");
     }
-    else
+    g_keptWhitelist = g_config.looting.alwaysLootIds;
+    const char* lootPath = g_lootPath[0] ? g_lootPath : g_configPath;
+    int wrote = (int)g_config.looting.alwaysLootIds.size();
+    bool savedList = false;
+    if (g_lootPath[0])
     {
-        g_keptWhitelist = g_config.looting.alwaysLootIds;
-        if (g_configPath[0])
+        savedList = SaveWhitelistFile(g_lootPath, g_config.looting.alwaysLootIds);
+    }
+    if (lootPath && lootPath[0])
+    {
+        std::vector<std::string> check;
+        const char* checkError = 0;
+        int readBack = -1;
+        if (g_lootPath[0])
         {
-            PluginConfig check;
-            const char* checkError = 0;
-            int wrote = (int)g_config.looting.alwaysLootIds.size();
-            if (!LoadConfigFile(g_configPath, &check, &checkError) || (int)check.looting.alwaysLootIds.size() != wrote)
+            if (savedList && LoadWhitelistFile(g_lootPath, &check, &checkError))
             {
-                int readBack = (int)check.looting.alwaysLootIds.size();
-                Logf(LOG_ERROR, "Always-Loot: wrote %d ids but read back %d from %s.", wrote, readBack, g_configPath);
+                readBack = (int)check.size();
             }
-            else
+        }
+        else
+        {
+            PluginConfig fromConfig;
+            if (LoadConfigFile(g_configPath, &fromConfig, &checkError))
             {
-                Logf(LOG_DEBUG, "Always-Loot: wrote %d ids to %s.", wrote, g_configPath);
+                readBack = (int)fromConfig.looting.alwaysLootIds.size();
             }
+        }
+        if (readBack != wrote)
+        {
+            Logf(LOG_ERROR, "Always-Loot: wrote %d ids but read back %d from %s.", wrote, readBack, lootPath);
+        }
+        else
+        {
+            Logf(LOG_DEBUG, "Always-Loot: wrote %d ids to %s.", wrote, lootPath);
         }
     }
     g_allowEmptyWhitelist = false;
@@ -351,7 +451,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 __declspec(dllexport) void startPlugin()
 {
-    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.6 loading.");
+    ksm::Logf(ksm::LOG_INFO, "Kenshi Squad Manager 0.2.7 loading.");
     if (!VersionIsSupported())
     {
         ksm::Logf(ksm::LOG_ERROR, "This plugin supports Kenshi 1.0.65 and 1.0.68 (Steam or GOG) with RE_Kenshi 0.3.x. It will stay inactive.");

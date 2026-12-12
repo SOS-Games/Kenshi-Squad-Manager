@@ -169,12 +169,9 @@ inline bool KeepGearAfterTransfer(bool wantedEquip, bool equipped)
 
 // What the two inventory counts say after one remove and one add.
 // Counts are units of one item type, not stack objects.
-// A destination that gains more than the source lost is other hauling (the
-// game or another mod filling the same box in this call). That move is kept.
-// CREATED only when the destination went up and the source did not drop by
-// the amount this mod moved: that is this transfer copying. UNCHANGED means
-// the destination did not gain units, so a stack still in hand may be put
-// back once.
+// CREATED when the destination gained more than the source lost. That extra
+// is this transfer copying, not outside hauling. UNCHANGED means the
+// destination did not gain units, so a stack still in hand may be put back once.
 enum TransferBalance
 {
     TRANSFER_KEPT = 0,
@@ -186,7 +183,7 @@ inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourc
 {
     int sourceDrop = sourceBefore - sourceAfter;
     int destGain = destAfter - destBefore;
-    if (destGain > 0 && sourceDrop < moved)
+    if (destGain > sourceDrop)
     {
         return TRANSFER_CREATED;
     }
@@ -194,11 +191,47 @@ inline TransferBalance JudgeTransfer(int sourceBefore, int destBefore, int sourc
     {
         return TRANSFER_UNCHANGED;
     }
-    if (destGain > 0 && sourceDrop >= moved)
+    if (destGain > 0)
     {
         return TRANSFER_KEPT;
     }
     return TRANSFER_UNCHANGED;
+}
+
+// InventorySection::addItem and Inventory::tryAddItem take a quantity that
+// means "this object is one unit; also add (argument - 1)". The stack we
+// move already stores its size on the object, so passing that size stores
+// objectQuantity + argument - 1. A stack of N becomes 2N-1 (25 -> 49, 5 -> 9,
+// 4 -> 7, 7 -> 13).
+inline int AddedByQuantityCall(int objectQuantity, int argument)
+{
+    if (objectQuantity < 1)
+    {
+        objectQuantity = 1;
+    }
+    if (argument < 1)
+    {
+        argument = 1;
+    }
+    return objectQuantity + argument - 1;
+}
+
+// Write 1 onto the object, then pass the real stack size. The game then
+// stores 1 + (stack - 1).
+inline int StoredUnitsAfterAdd(int stack)
+{
+    int count = stack < 1 ? 1 : stack;
+    return AddedByQuantityCall(1, count);
+}
+
+inline int ExcessUnits(int sourceDrop, int destGain)
+{
+    int extra = destGain - sourceDrop;
+    if (extra < 0)
+    {
+        return 0;
+    }
+    return extra;
 }
 
 // One inventory is measured two ways: the sum of stack quantities sitting in
