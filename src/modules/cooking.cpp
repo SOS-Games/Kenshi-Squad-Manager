@@ -13,7 +13,22 @@
 #include "offsets.h"
 #include "squad.h"
 
-#include <kenshi/AI/AI.h>
+#include <kenshi/gui/InventoryGUI.h>
+
+// Examples-deps UseableStuff.h inherits InventoryLayout and names MyGUI::Widget
+// without including either. InventoryGUI.h provides both, and StorageBuilding.h
+// includes UseableStuff.h first, so this has to come before the building headers.
+// The same headers forward-declare CraftingItem and then put it in a std::deque.
+// The class body lives in the v0.5.0 tag. item is at 0x0 and progress01 at 0xC.
+class Item;
+class CraftingItem
+{
+public:
+    Item* item;
+    float endTime;
+    float progress01;
+};
+
 #include <kenshi/Building/CraftingBuilding.h>
 #include <kenshi/Building/ProductionBuilding.h>
 #include <kenshi/Character.h>
@@ -336,20 +351,7 @@ void AskToResume(Character* who, const char* benchName)
         ksm::Logf(ksm::LOG_DEBUG, "Cooking: %s resumed '%s'.", whoName, benchName);
         return;
     }
-    OrdersReceiver* orders = who->getOrdersReciever();
-    if (orders)
-    {
-        orders->setNeedGOAP();
-    }
-    AI* ai = who->getAI();
-    if (ai)
-    {
-        AITaskSytem* tasks = ai->getTaskSystem();
-        if (tasks)
-        {
-            tasks->callForUpdate(true);
-        }
-    }
+    ksm::NudgeIdleCook(who);
     if (ksm::TaskIsWork(ksm::CurrentTaskType(who)))
     {
         ksm::Logf(ksm::LOG_DEBUG, "Cooking: %s resumed '%s'.", whoName, benchName);

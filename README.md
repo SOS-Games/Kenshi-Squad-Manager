@@ -32,7 +32,7 @@ Kenshi\mods\Kenshi-Squad-Manager\
 Start Kenshi and look at `RE_Kenshi_log.txt`. A working load looks like:
 
 ```text
-Kenshi-Squad-Manager INFO: Kenshi Squad Manager 0.2.8 loading.
+Kenshi-Squad-Manager INFO: Kenshi Squad Manager 0.2.9 loading.
 Kenshi-Squad-Manager INFO: Always-Loot: loaded N saved items from <path to always-loot.json>.
 Kenshi-Squad-Manager INFO: Settings loaded. enabled=1 tick=750ms combat=1 healing=1 feeding=1 looting=1 unload=1 cooking=1 debug=1.
 Kenshi-Squad-Manager INFO: Watching the selected squad. Combat, healing, feeding, looting, outpost unloading, and campfire collection run on a timer. No hotkeys.
@@ -45,24 +45,20 @@ Edits to `mod-config.json` are picked up on the next tick. Changes made in Mod C
 
 ## Build
 
-You need CMake 3.20 or newer, the x64 MSVC toolset, the [KenshiLib v0.5.0](https://github.com/BFrizzleFoShizzle/KenshiLib/releases/tag/v0.5.0) headers and import library, and [Boost 1.60.0](https://archives.boost.io/release/1.60.0/source/boost_1_60_0.zip) headers.
+You need CMake 3.20 or newer, the x64 MSVC toolset, the KenshiLib headers from [KenshiLib_Examples_deps](https://github.com/BFrizzleFoShizzle/KenshiLib_Examples_deps) (`KenshiLib\Include`), the import libraries in that repo's `KenshiLib\Libraries` (Git LFS), and [Boost 1.60.0](https://archives.boost.io/release/1.60.0/source/boost_1_60_0.zip) headers.
 
-The release zip contains `KenshiLib.lib`. It does not contain headers. Clone the matching tag for the headers and for the Ogre and MyGUI import libraries under `Libraries\`:
+Use that include tree, not the KenshiLib v0.5.0 git tag. The tag defines `taskPriority` only in `Enums.h`. The examples-deps headers define the same enum in both `Tasker.h` and `AI\AITaskSystem.h`. A file that includes both compiles against the tag and fails against the examples-deps headers (`error C2011: 'taskPriority' : 'enum' type redefinition`). CI clones the examples-deps repo so it sees the same headers a local deps checkout uses.
 
-```bat
-git clone --depth 1 --branch v0.5.0 https://github.com/BFrizzleFoShizzle/KenshiLib.git
-```
-
-The DLL that runs inside Kenshi should be built with the Visual Studio 2010 x64 toolset (`-T v100`, also called `Windows7.1SDK`). Kenshi itself was built with that compiler. `std::string` is a different size in later MSVC, and `GetKenshiVersion()` returns one. A DLL built with a newer toolset can still compile and link, which is what CI checks, but it is not safe to put in the game.
+The DLL that runs inside Kenshi should be built with the Visual Studio 2010 x64 toolset (`-T v100`, also called `Windows7.1SDK`). Kenshi itself was built with that compiler. `std::string` is a different size in later MSVC, and `GetKenshiVersion()` returns one. A DLL built with a newer toolset can still compile and link, which is what CI checks, but it is not safe to put in the game. GitHub-hosted runners do not install the VS2010 v100 toolset, so CI cannot pass `-T v100`. It still compiles with the runner's MSVC, against the examples-deps headers.
 
 Build the copy you install with `--config Release`. Release compiles with `/GL` and links with `/LTCG` (whole program optimization). KenshiLib's `GetRealAddress` only accepts the stub that lives in `KenshiLib.dll`. Without those flags, MSVC leaves a jump thunk in `Kenshi-Squad-Manager.dll` and the game stops at startup with `Incorrect address in KenshiLib::GetRealAddress()`.
 
-KenshiLib 0.5.0 headers use the `override` keyword. The VS2010 compiler does not. This project forces `src/msvc_compat.h` on that toolset so those headers still parse. The include path also lists `Include\kenshi` and `Include\ogre`, which the VS 2010 preprocessor needs to resolve headers such as `kenshi/combat/CombatClass.h`. If a v100 build then fails inside a KenshiLib header for some other C++11 syntax, that is a header limitation. CI compiles with the runner's MSVC instead, against the same v0.5.0 headers, import library, and Boost 1.60 headers.
+KenshiLib headers use the `override` keyword. The VS2010 compiler does not. This project forces `src/msvc_compat.h` on that toolset so those headers still parse. The include path also lists `Include\kenshi` and `Include\ogre`, which the VS 2010 preprocessor needs to resolve headers such as `kenshi/combat/CombatClass.h`. If a v100 build then fails inside a KenshiLib header for some other C++11 syntax, that is a header limitation.
 
 ```bat
 cmake -S . -B build -A x64 -T v100 ^
-  -DKENSHILIB_INCLUDE=C:\deps\KenshiLib\Include ^
-  -DKENSHILIB_LIBRARY=C:\deps\KenshiLib\KenshiLib.lib ^
+  -DKENSHILIB_INCLUDE=C:\deps\KenshiLib_Examples_deps\KenshiLib\Include ^
+  -DKENSHILIB_LIBRARY=C:\deps\KenshiLib_Examples_deps\KenshiLib\Libraries\KenshiLib.lib ^
   -DBOOST_INCLUDE=C:\deps\boost_1_60_0
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure

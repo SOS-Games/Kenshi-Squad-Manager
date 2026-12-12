@@ -88,6 +88,7 @@ add_library(KenshiSquadManager SHARED
     src/squad.cpp
     src/kits.cpp
     src/items.cpp
+    src/jobs.cpp
     src/catalog.cpp
     src/modules/combat.cpp
     src/modules/healing.cpp

@@ -10,24 +10,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download KenshiLib 0.5.0 and Boost 1.60
+      - name: Download KenshiLib examples-deps headers and Boost 1.60
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Invoke-WebRequest -Uri "https://github.com/BFrizzleFoShizzle/KenshiLib/releases/download/v0.5.0/KenshiLib_v0.5.0.zip" -OutFile "klib.zip"
-          Expand-Archive -Path "klib.zip" -DestinationPath "klib"
-          git clone --depth 1 --branch v0.5.0 https://github.com/BFrizzleFoShizzle/KenshiLib.git klib-src
+          # Jon builds against KenshiLib_Examples_deps, not the KenshiLib v0.5.0
+          # git tag. The tag defines taskPriority only in Enums.h. The examples
+          # deps headers define it in both Tasker.h and AI/AITaskSystem.h, so a
+          # translation unit that includes both fails there and passes on the tag.
+          # The .lib files in that repo are Git LFS. windows-latest has no VS2010
+          # v100 toolset, so the compiler stays the runner's MSVC. The enum
+          # redefinition is C2011 on that compiler too.
+          git lfs install
+          git clone --depth 1 https://github.com/BFrizzleFoShizzle/KenshiLib_Examples_deps.git deps
+          git -C deps lfs pull --include="KenshiLib/Libraries/*.lib"
           Invoke-WebRequest -Uri "https://archives.boost.io/release/1.60.0/source/boost_1_60_0.zip" -OutFile "boost.zip"
           Expand-Archive -Path "boost.zip" -DestinationPath "boost"
-          if (-not (Test-Path "klib/KenshiLib.lib")) { throw "KenshiLib.lib missing from the v0.5.0 release zip" }
-          if (-not (Test-Path "klib-src/Include/kenshi/Character.h")) { throw "KenshiLib v0.5.0 headers missing" }
+          $header = "deps/KenshiLib/Include/kenshi/Tasker.h"
+          if (-not (Test-Path $header)) { throw "KenshiLib_Examples_deps headers missing" }
+          $tasker = Get-Content $header -Raw
+          $ai = Get-Content "deps/KenshiLib/Include/kenshi/AI/AITaskSystem.h" -Raw
+          if ($tasker -notmatch "enum taskPriority" -or $ai -notmatch "enum taskPriority") {
+            throw "examples-deps headers no longer both define taskPriority; CI would miss the clash again"
+          }
+          foreach ($lib in @(
+            "deps/KenshiLib/Libraries/KenshiLib.lib",
+            "deps/KenshiLib/Libraries/OgreMain_x64.lib",
+            "deps/KenshiLib/Libraries/MyGUIEngine_x64.lib")) {
+            $item = Get-Item $lib
+            if ($item.Length -lt 100000) { throw "$lib looks like a Git LFS pointer ($($item.Length) bytes)" }
+          }
           if (-not (Test-Path "boost/boost_1_60_0/boost/unordered_map.hpp")) { throw "Boost 1.60 headers missing" }
 
       - name: Configure
         run: >
           cmake -S . -B build -A x64
-          -DKENSHILIB_INCLUDE="${{ github.workspace }}/klib-src/Include"
-          -DKENSHILIB_LIBRARY="${{ github.workspace }}/klib/KenshiLib.lib"
+          -DKENSHILIB_INCLUDE="${{ github.workspace }}/deps/KenshiLib/Include"
+          -DKENSHILIB_LIBRARY="${{ github.workspace }}/deps/KenshiLib/Libraries/KenshiLib.lib"
           -DBOOST_INCLUDE="${{ github.workspace }}/boost/boost_1_60_0"
 
       - name: Build
