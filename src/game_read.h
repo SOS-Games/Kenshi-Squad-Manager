@@ -34,6 +34,15 @@ inline int ReadI32(const void* base, size_t offset)
     return value;
 }
 
+inline void WriteI32(void* base, size_t offset, int value)
+{
+    if (!base)
+    {
+        return;
+    }
+    memcpy(static_cast<char*>(base) + offset, &value, sizeof(value));
+}
+
 inline float ReadFloat(const void* base, size_t offset)
 {
     float value = 0.0f;

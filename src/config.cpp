@@ -454,6 +454,23 @@ bool ApplyText(const char* text, PluginConfig* config, const char** error)
         }
     }
 
+    // always-loot.json keeps the list at the top of its own file, so a
+    // rewrite of mod-config.json cannot drop it. A nested list already read
+    // above wins.
+    if (config->looting.alwaysLootIds.empty())
+    {
+        const char* topBegin = 0;
+        const char* topEnd = 0;
+        if (FindField(begin, end, "always_loot_ids", &topBegin, &topEnd))
+        {
+            if (!ParseStringArray(topBegin, topEnd, &config->looting.alwaysLootIds))
+            {
+                *error = "always_loot_ids";
+                return false;
+            }
+        }
+    }
+
     if (!ReadSection(begin, end, "unload", &sectionBegin, &sectionEnd, &present, error))
     {
         return false;
@@ -727,6 +744,8 @@ void AppendNumber(std::string* out, double value)
     out->append(buf);
 }
 
+bool WriteTextFile(const char* path, const std::string& text);
+
 bool SaveConfigFile(const char* path, const PluginConfig& config)
 {
     if (!path || !path[0])
@@ -844,6 +863,15 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
     AppendBool(&text, config.unload.allowGeneralGear);
     text.append("\n    }\n}\n");
 
+    return WriteTextFile(path, text);
+}
+
+bool WriteTextFile(const char* path, const std::string& text)
+{
+    if (!path || !path[0] || text.empty())
+    {
+        return false;
+    }
     std::string tempPath = std::string(path) + ".tmp";
     FILE* file = fopen(tempPath.c_str(), "wb");
     if (!file)
@@ -874,6 +902,39 @@ bool SaveConfigFile(const char* path, const PluginConfig& config)
         return false;
     }
 #endif
+    return true;
+}
+
+bool SaveWhitelistFile(const char* path, const std::vector<std::string>& ids)
+{
+    std::string text;
+    text.append("{\n    \"always_loot_ids\": [");
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        if (i)
+        {
+            text.append(", ");
+        }
+        AppendEscaped(&text, ids[i]);
+    }
+    text.append("]\n}\n");
+    return WriteTextFile(path, text);
+}
+
+bool LoadWhitelistFile(const char* path, std::vector<std::string>* ids, const char** error)
+{
+    if (!ids)
+    {
+        return false;
+    }
+    ids->clear();
+    PluginConfig loaded;
+    ApplyDefaultConfig(&loaded);
+    if (!LoadConfigFile(path, &loaded, error))
+    {
+        return false;
+    }
+    ids->swap(loaded.looting.alwaysLootIds);
     return true;
 }
 

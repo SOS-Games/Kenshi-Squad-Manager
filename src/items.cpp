@@ -1049,49 +1049,12 @@ void SideUnits(const Tally& before, const Tally& after, int* beforeUnits, int* a
     CountSide(before.walk, after.walk, before.game, after.game, beforeUnits, afterUnits);
 }
 
-int g_outsideExtra[4] = { 0, 0, 0, 0 };
-static const int kOutsideCap = 1000;
-
-void NoteOutsideExtra(int channel, int extra)
-{
-    int index = ChannelIndex(channel);
-    if (extra <= 0 || g_halted[index])
-    {
-        return;
-    }
-    g_outsideExtra[index] += extra;
-    Logf(LOG_WARN, "%s: the box gained %d more than left the source. Treating that as other hauling. Session extra is %d.",
-        ChannelName(channel), extra, g_outsideExtra[index]);
-    if (g_outsideExtra[index] >= kOutsideCap)
-    {
-        HaltChannel(channel, "Other hauling added far more than this mod moved");
-    }
-}
-
 void LogMoveCounts(int channel, const Tally& sourceBefore, const Tally& sourceAfter, const Tally& destBefore, const Tally& destAfter, int moved, TransferBalance balance)
 {
-    int sourceBeforeUnits = 0;
-    int sourceAfterUnits = 0;
-    int destBeforeUnits = 0;
-    int destAfterUnits = 0;
-    SideUnits(sourceBefore, sourceAfter, &sourceBeforeUnits, &sourceAfterUnits);
-    SideUnits(destBefore, destAfter, &destBeforeUnits, &destAfterUnits);
-    int drop = sourceBeforeUnits - sourceAfterUnits;
-    int gain = destAfterUnits - destBeforeUnits;
     bool disagree = sourceBefore.walk != sourceBefore.game
         || sourceAfter.walk != sourceAfter.game
         || destBefore.walk != destBefore.game
         || destAfter.walk != destAfter.game;
-    if (balance == TRANSFER_KEPT && gain > drop)
-    {
-        Logf(LOG_WARN, "%s: source walk %d -> %d (game count %d -> %d), dest walk %d -> %d (game count %d -> %d), moved %d.",
-            ChannelName(channel),
-            sourceBefore.walk, sourceAfter.walk, sourceBefore.game, sourceAfter.game,
-            destBefore.walk, destAfter.walk, destBefore.game, destAfter.game,
-            moved);
-        NoteOutsideExtra(channel, gain - drop);
-        return;
-    }
     if (balance == TRANSFER_KEPT && !disagree)
     {
         return;
@@ -1102,6 +1065,114 @@ void LogMoveCounts(int channel, const Tally& sourceBefore, const Tally& sourceAf
         sourceBefore.walk, sourceAfter.walk, sourceBefore.game, sourceAfter.game,
         destBefore.walk, destAfter.walk, destBefore.game, destAfter.game,
         moved);
+}
+
+// addItem/tryAddItem count the object as 1 and then add (argument - 1).
+// The stack size has to be the argument, and the object has to be 1.
+void PrepareForQuantityAdd(Item* moving)
+{
+    if (!moving)
+    {
+        return;
+    }
+    WriteI32(moving, kItemQuantity, 1);
+}
+
+int ShrinkHeld(Inventory* dest, Item* item, int excess)
+{
+    if (!dest || !item || excess < 1 || !HoldsItem(dest, item))
+    {
+        return 0;
+    }
+    int quantity = ReadI32(item, kItemQuantity);
+    if (quantity < 1)
+    {
+        quantity = 1;
+    }
+    if (quantity > excess)
+    {
+        WriteI32(item, kItemQuantity, quantity - excess);
+        dest->notifyModified();
+        return excess;
+    }
+    dest->removeItemAutoDestroy(item, quantity);
+    if (HoldsItem(dest, item))
+    {
+        WriteI32(item, kItemQuantity, 1);
+        dest->removeItemAutoDestroy(item, 1);
+    }
+    dest->notifyModified();
+    return quantity;
+}
+
+Item* LargestMatch(Inventory* dest, GameData* data)
+{
+    if (!dest || !data)
+    {
+        return 0;
+    }
+    Item* best = 0;
+    int bestQty = 0;
+    lektor<InventorySection*>& sections = dest->getAllSections();
+    LektorView<InventorySection*> view = ViewLektor<InventorySection*>(&sections);
+    unsigned int seen = view.count;
+    if (seen > 32)
+    {
+        seen = 32;
+    }
+    for (unsigned int i = 0; i < seen; ++i)
+    {
+        InventorySection* section = view.data ? view.data[i] : 0;
+        if (!section)
+        {
+            continue;
+        }
+        const Ogre::vector<InventorySection::SectionItem>::type& items = section->getItems();
+        for (size_t n = 0; n < items.size(); ++n)
+        {
+            Item* held = items[n].item;
+            if (!held || held->getGameData() != data)
+            {
+                continue;
+            }
+            int quantity = StackQty(held);
+            if (!best || quantity > bestQty)
+            {
+                best = held;
+                bestQty = quantity;
+            }
+        }
+    }
+    return best;
+}
+
+int RemoveExcess(Inventory* dest, GameData* data, Item* prefer, int excess)
+{
+    int removed = 0;
+    if (prefer && excess > 0)
+    {
+        int took = ShrinkHeld(dest, prefer, excess);
+        removed += took;
+        excess -= took;
+    }
+    int guard = 0;
+    while (excess > 0 && guard < 32)
+    {
+        Item* item = LargestMatch(dest, data);
+        if (!item)
+        {
+            break;
+        }
+        int took = ShrinkHeld(dest, item, excess);
+        if (took < 1)
+        {
+            break;
+        }
+        removed += took;
+        excess -= took;
+        guard += 1;
+    }
+    return removed;
 }
 
 int StackQty(Item* item)
@@ -1186,20 +1257,26 @@ Tally AddTally(const Tally& left, const Tally& right)
 // One add. A limited section (meat barrel, weapon box) is used directly.
 // tryAddItem often ignores that section. The item pointer is not used again
 // after this call: a merge can free it. Never drop the stack on failure.
+// The quantity argument is the stack size. The object is set to 1 first,
+// because the game adds (argument - 1) on top of whatever the object already
+// holds. Passing the stack size twice stored 2N-1.
 TransferBalance PlaceOnce(Inventory* dest, Item* moving, int moved, const Tally& sourceBefore, const Tally& destBefore, Inventory* source, GameData* data, int channel)
 {
+    int stack = moved < 1 ? 1 : moved;
     bool limited = false;
     InventorySection* section = CompatibleSection(dest, moving, &limited);
     if (limited)
     {
         if (section)
         {
-            section->addItem(moving, moved);
+            PrepareForQuantityAdd(moving);
+            section->addItem(moving, stack);
         }
     }
     else if (dest)
     {
-        dest->tryAddItem(moving, moved);
+        PrepareForQuantityAdd(moving);
+        dest->tryAddItem(moving, stack);
     }
     Tally sourceAfter = Measure(source, data);
     Tally destAfter = Measure(dest, data);
@@ -1213,6 +1290,19 @@ TransferBalance PlaceOnce(Inventory* dest, Item* moving, int moved, const Tally&
         destBefore.walk, destAfter.walk, destBefore.game, destAfter.game,
         moved);
     LogMoveCounts(channel, sourceBefore, sourceAfter, destBefore, destAfter, moved, balance);
+    if (balance == TRANSFER_CREATED)
+    {
+        int sourceBeforeUnits = 0;
+        int sourceAfterUnits = 0;
+        int destBeforeUnits = 0;
+        int destAfterUnits = 0;
+        SideUnits(sourceBefore, sourceAfter, &sourceBeforeUnits, &sourceAfterUnits);
+        SideUnits(destBefore, destAfter, &destBeforeUnits, &destAfterUnits);
+        int excess = ExcessUnits(sourceBeforeUnits - sourceAfterUnits, destAfterUnits - destBeforeUnits);
+        int removed = RemoveExcess(dest, data, moving, excess);
+        Logf(LOG_ERROR, "%s: destination gained %d more than the source lost (moved %d). Removed %d extra.",
+            ChannelName(channel), excess, moved, removed);
+    }
     return balance;
 }
 
@@ -1244,8 +1334,9 @@ bool RestoreOnce(Inventory* source, Item* moving, int moved, const Tally& source
         return true;
     }
     // One put-back, into the inventory it left. Never drop: a drop is a second
-    // stack once looting picks it up.
-    source->tryAddItem(moving, moved);
+    // stack once looting picks it up. Same quantity rule as the add above.
+    PrepareForQuantityAdd(moving);
+    source->tryAddItem(moving, moved < 1 ? 1 : moved);
     Tally sourceAfter = Measure(source, data);
     Tally destAfter = AddTally(Measure(destA, data), Measure(destB != destA ? destB : 0, data));
     TransferBalance balance = JudgeSettled(
@@ -1255,6 +1346,15 @@ bool RestoreOnce(Inventory* source, Item* moving, int moved, const Tally& source
     LogMoveCounts(channel, sourceBefore, sourceAfter, destBefore, destAfter, moved, balance);
     if (balance == TRANSFER_CREATED)
     {
+        int sourceBeforeUnits = 0;
+        int sourceAfterUnits = 0;
+        int destBeforeUnits = 0;
+        int destAfterUnits = 0;
+        SideUnits(sourceBefore, sourceAfter, &sourceBeforeUnits, &sourceAfterUnits);
+        SideUnits(destBefore, destAfter, &destBeforeUnits, &destAfterUnits);
+        int excess = ExcessUnits(sourceBeforeUnits - sourceAfterUnits, destAfterUnits - destBeforeUnits);
+        int removed = RemoveExcess(source, data, moving, excess);
+        Logf(LOG_ERROR, "%s: putting the stack back created %d extra. Removed %d.", ChannelName(channel), excess, removed);
         HaltChannel(channel, "Putting an item back increased the total number of that item");
         return false;
     }
@@ -1558,6 +1658,16 @@ Item* MoveItem(Character* from, Inventory* holder, Item* item, Character* to, in
     }
     if (balance == TRANSFER_CREATED)
     {
+        int excess = ExcessUnits(sourceBeforeUnits - sourceAfterUnits, destAfterUnits - destBeforeUnits);
+        int removed = 0;
+        if (excess > 0)
+        {
+            int fromBody = RemoveExcess(body, data, moving, excess);
+            removed += fromBody;
+            removed += RemoveExcess(carriedPack, data, moving, excess - fromBody);
+        }
+        Logf(LOG_ERROR, "%s: destination gained %d more than the source lost (moved %d). Removed %d extra.",
+            ChannelName(channel), excess, howMany, removed);
         HaltChannel(channel, holder ? "A squad member gained items the source did not lose" : "A squad member gained items that were not in an inventory");
         return 0;
     }
