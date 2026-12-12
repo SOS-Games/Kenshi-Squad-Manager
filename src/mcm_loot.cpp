@@ -538,7 +538,8 @@ void OnSearch(MyGUI::EditBox* box)
     }
     g_search = box->getOnlyText().asUTF8();
     g_resetAvailableScroll = true;
-    SafeFill();
+    g_dirty = true;
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step search-queued.");
 }
 
 void OnRow(MyGUI::Widget* sender)
@@ -570,7 +571,8 @@ void OnRow(MyGUI::Widget* sender)
     }
     if (changed)
     {
-        SafeFill();
+        g_dirty = true;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step click-queued.");
     }
 }
 
@@ -732,15 +734,17 @@ void PrepareScroll(MyGUI::ScrollView* view)
 
 bool Build(MyGUI::Widget* parent)
 {
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step destroy-old.");
     MyGUI::Widget* live = g_rootName[0] ? FindNamed(g_rootName) : 0;
     if (live && RootStillOnParent(live, parent))
     {
         SehDestroy(live);
     }
     ForgetWidgets();
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step read-size.");
     if (!ParentAlive(parent))
     {
-        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: the menu pane is not usable, so the page was not rebuilt.");
+        ksm::Logf(ksm::LOG_ERROR, "Always-Loot: step read-size faulted.");
         return false;
     }
     int width = parent->getWidth();
@@ -761,6 +765,7 @@ bool Build(MyGUI::Widget* parent)
         g_rootGeneration = 1;
     }
     sprintf(g_rootName, "KenshiSquadManagerLootRoot%d", g_rootGeneration);
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step create-root.");
     g_root = parent->createWidget<MyGUI::Widget>(
         "PanelEmpty", 0, 0, width, height, MyGUI::Align::Stretch, g_rootName);
     if (!g_root)
@@ -793,6 +798,7 @@ bool Build(MyGUI::Widget* parent)
     SetCaption(searchLabel, "Search");
     g_searchBox = g_root->createWidget<MyGUI::EditBox>(
         "Kenshi_EditBox", pad + searchLabelW, pad, innerW - searchLabelW, searchH, MyGUI::Align::Default);
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step create-lists.");
     g_availableHeader = MakeLabel(g_root, pad, pad + searchH + 4, colW, labelH);
     g_selectedHeader = MakeLabel(g_root, rightX, pad + searchH + 4, colW, labelH);
 
@@ -837,9 +843,91 @@ bool Build(MyGUI::Widget* parent)
     g_height = height;
     g_catalogCount = -1;
     g_fillRetries = 0;
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step fill.");
     SafeFill();
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step rebuild-done.");
     g_buildFailures = 0;
     return g_root != 0;
+}
+
+KSM_NOINLINE bool ProbeRoot(MyGUI::Widget* cachedRoot, const char* name, MyGUI::Widget** parentOut, int* widthOut, int* heightOut)
+{
+    if (parentOut)
+    {
+        *parentOut = 0;
+    }
+    if (widthOut)
+    {
+        *widthOut = 0;
+    }
+    if (heightOut)
+    {
+        *heightOut = 0;
+    }
+    MyGUI::Widget* root = (name && name[0]) ? FindNamed(name) : 0;
+    if (!root)
+    {
+        root = cachedRoot;
+    }
+    if (!root)
+    {
+        return false;
+    }
+#if defined(_MSC_VER)
+    __try
+    {
+        MyGUI::Widget* parent = root->getParent();
+        if (!parent)
+        {
+            return false;
+        }
+        int width = parent->getWidth();
+        int height = parent->getHeight();
+        if (parentOut)
+        {
+            *parentOut = parent;
+        }
+        if (widthOut)
+        {
+            *widthOut = width;
+        }
+        if (heightOut)
+        {
+            *heightOut = height;
+        }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+#else
+    try
+    {
+        MyGUI::Widget* parent = root->getParent();
+        if (!parent)
+        {
+            return false;
+        }
+        if (parentOut)
+        {
+            *parentOut = parent;
+        }
+        if (widthOut)
+        {
+            *widthOut = parent->getWidth();
+        }
+        if (heightOut)
+        {
+            *heightOut = parent->getHeight();
+        }
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+#endif
 }
 
 bool PageMissing()
@@ -870,7 +958,7 @@ void TryBuild(const char* why)
         return;
     }
     g_buildsThisOpen += 1;
-    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: rebuilding (%s).", why ? why : "page missing");
+    ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step rebuild-begin (%s).", why ? why : "page");
     bool built = false;
     try
     {
@@ -903,21 +991,17 @@ KSM_NOINLINE void OnFrameBody()
     }
     try
     {
-    if (!ParentAlive(g_parent))
+    MyGUI::Widget* resolved = 0;
+    int width = 0;
+    int height = 0;
+    if (!ProbeRoot(g_root, g_rootName, &resolved, &width, &height))
     {
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step root-probe failed. Leaving the menu pane alone.");
         ForgetWidgets();
         g_parent = 0;
-        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: the menu pane is gone. The page will be built when it is opened again.");
         return;
     }
-    int width = g_parent->getWidth();
-    int height = g_parent->getHeight();
-    if (PageMissing())
-    {
-        ForgetWidgets();
-        TryBuild("root missing, tiny, or not on this parent");
-        return;
-    }
+    g_parent = resolved;
     if (width >= 80 && height >= 80 && (width != g_width || height != g_height))
     {
         int widthDelta = width - g_width;
@@ -961,6 +1045,7 @@ KSM_NOINLINE void OnFrameBody()
     if (g_dirty)
     {
         g_dirty = false;
+        ksm::Logf(ksm::LOG_DEBUG, "Always-Loot: step fill.");
         SafeFill();
     }
     }

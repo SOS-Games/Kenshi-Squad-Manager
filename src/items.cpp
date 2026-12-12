@@ -1049,12 +1049,49 @@ void SideUnits(const Tally& before, const Tally& after, int* beforeUnits, int* a
     CountSide(before.walk, after.walk, before.game, after.game, beforeUnits, afterUnits);
 }
 
+int g_outsideExtra[4] = { 0, 0, 0, 0 };
+static const int kOutsideCap = 1000;
+
+void NoteOutsideExtra(int channel, int extra)
+{
+    int index = ChannelIndex(channel);
+    if (extra <= 0 || g_halted[index])
+    {
+        return;
+    }
+    g_outsideExtra[index] += extra;
+    Logf(LOG_WARN, "%s: the box gained %d more than left the source. Treating that as other hauling. Session extra is %d.",
+        ChannelName(channel), extra, g_outsideExtra[index]);
+    if (g_outsideExtra[index] >= kOutsideCap)
+    {
+        HaltChannel(channel, "Other hauling added far more than this mod moved");
+    }
+}
+
 void LogMoveCounts(int channel, const Tally& sourceBefore, const Tally& sourceAfter, const Tally& destBefore, const Tally& destAfter, int moved, TransferBalance balance)
 {
+    int sourceBeforeUnits = 0;
+    int sourceAfterUnits = 0;
+    int destBeforeUnits = 0;
+    int destAfterUnits = 0;
+    SideUnits(sourceBefore, sourceAfter, &sourceBeforeUnits, &sourceAfterUnits);
+    SideUnits(destBefore, destAfter, &destBeforeUnits, &destAfterUnits);
+    int drop = sourceBeforeUnits - sourceAfterUnits;
+    int gain = destAfterUnits - destBeforeUnits;
     bool disagree = sourceBefore.walk != sourceBefore.game
         || sourceAfter.walk != sourceAfter.game
         || destBefore.walk != destBefore.game
         || destAfter.walk != destAfter.game;
+    if (balance == TRANSFER_KEPT && gain > drop)
+    {
+        Logf(LOG_WARN, "%s: source walk %d -> %d (game count %d -> %d), dest walk %d -> %d (game count %d -> %d), moved %d.",
+            ChannelName(channel),
+            sourceBefore.walk, sourceAfter.walk, sourceBefore.game, sourceAfter.game,
+            destBefore.walk, destAfter.walk, destBefore.game, destAfter.game,
+            moved);
+        NoteOutsideExtra(channel, gain - drop);
+        return;
+    }
     if (balance == TRANSFER_KEPT && !disagree)
     {
         return;
